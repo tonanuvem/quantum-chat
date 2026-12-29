@@ -1,4 +1,4 @@
-# OpenObserve OSS – FIAP Observabilidade para QUANTUM
+# OpenObserve (O2) – FIAP Observabilidade para QUANTUM
 
 Laboratório de observabilidade self-hosted baseado em Ubuntu, Docker e OpenObserve OSS.
 

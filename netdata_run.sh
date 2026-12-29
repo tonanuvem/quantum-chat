@@ -127,8 +127,8 @@ if [ -n "$IP" ]; then
     echo
     echo "Acessar Netdata:"
     echo
-    echo -e "${BLUE}        http://$IP:$PORT"
-    echo "${NC}"
+    echo -e "${GREEN}        http://$IP:$PORT"
+    echo -e "${NC}"
     echo "=================================================="
 else
     echo "Netdata iniciado, mas nao foi possivel obter o IP publico."

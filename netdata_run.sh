@@ -15,6 +15,10 @@ VOLUMES=(
     "netdatacache:/var/cache/netdata"
 )
 
+# Cores
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+
 echo
 echo "=================================================="
 echo "          NETDATA - MONITORAMENTO"
@@ -122,7 +126,8 @@ if [ -n "$IP" ]; then
     echo
     echo "Acessar Netdata:"
     echo
-    echo "        http://$IP:$PORT"
+    echo -e "${GREEN}        http://$IP:$PORT"
+    echo "${NC}"
     echo "=================================================="
 else
     echo "Netdata iniciado, mas nao foi possivel obter o IP publico."

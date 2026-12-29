@@ -18,6 +18,7 @@ VOLUMES=(
 # Cores
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
+NC='\033[0m'
 
 echo
 echo "=================================================="
@@ -126,7 +127,7 @@ if [ -n "$IP" ]; then
     echo
     echo "Acessar Netdata:"
     echo
-    echo -e "${GREEN}        http://$IP:$PORT"
+    echo -e "${BLUE}        http://$IP:$PORT"
     echo "${NC}"
     echo "=================================================="
 else

@@ -18,7 +18,7 @@ O OpenObserve será o backend central de observabilidade, recebendo métricas, l
 | Synthetic Monitoring | `sonda_sintetica.sh` + O2 Synthetics | HTTP/API, TCP, Latência, `POST /apichat` |
 | Data Pipelines (AIOps) | `pipeline_run.sh` + VRL (Real-time) | Redução de ruído, Enriquecimento, FinOps |
 | Continuous Profiling *(pós-Ollama)* | `async-profiler 4.5+` + OTLP Profiles | CPU (`ctimer`), Wall-clock (`wall`), Alloc |
-| LLM *(próxima etapa)* | Ollama | Metrics, Logs, Traces |
+| LLM *(branch `ollama`)* | Ollama (`gemma2:2b`, `phi4-mini`, `deepseek-r1:7b`) | Metrics, Logs, Traces (`llm.warmup`, `llm.generate`) |
 | Telemetry | OpenTelemetry Collector (`otelcol-contrib`) | Metrics, Logs, Traces |
 
 ## 2. OpenObserve OSS
@@ -110,7 +110,8 @@ docker compose down
 quantum-chat/
 │
 ├── README.md
-├── docker-compose.yml            # Orquestra openobserve + otel-collector + chat
+├── .gitignore                    # Ignora data/, ollama-data/, target/, .env, artefatos de profiling
+├── docker-compose.yml            # Orquestra openobserve + otel-collector + chat + ollama
 ├── otel-collector-config.yaml    # Pipelines OTel (otlp, hostmetrics, docker_stats, filelog)
 │
 ├── openobserve_run.sh
@@ -119,6 +120,9 @@ quantum-chat/
 ├── chat_run.sh
 ├── chat/                         # Aplicação Java + Quarkus (REST + WebSocket + index.html)
 │
+├── ollama_run.sh                 # Sobe stack + ollama, baixa 3 modelos e rebuilda o chat
+├── dashboard_run.sh              # Provisiona o dashboard comparativo (3 abas, 15 painéis)
+│
 ├── sonda_sintetica.sh            # Checks nativos Synthetics (HTTP/TCP) + POST /apichat didático
 ├── pipeline_run.sh               # Pipelines VRL de AIOps (redução de ruído e enriquecimento)
 │
@@ -126,10 +130,11 @@ quantum-chat/
 ├── remove_netdata.sh
 ├── monitor.sh
 │
-└── data/                         # Dados persistentes do OpenObserve (criada em execução)
+├── data/                         # Dados persistentes do OpenObserve (ignorada no Git)
+└── ollama-data/                  # Pesos dos modelos Ollama (ignorada no Git)
 ```
 
-O `docker-compose.yml` na raiz centraliza `openobserve`, `otel-collector` e `chat` na mesma rede interna (`http://openobserve:5080`), mantendo a possibilidade de subir ou parar cada serviço de forma independente.
+O `docker-compose.yml` na raiz centraliza `openobserve`, `otel-collector`, `chat` e `ollama` na mesma rede interna (`http://openobserve:5080` e `http://ollama:11434`), mantendo a possibilidade de subir ou parar cada serviço de forma independente.
 
 ## 4. Componentes do laboratório
 
@@ -205,32 +210,50 @@ Indicadores:
 - HTTP resources.
 - Browser performance.
 
-### 4.4 Ollama – LLM Observability
+### 4.4 Ollama – LLM Observability *(branch `ollama`)*
 
-Objetivo: demonstrar monitoramento de modelos de linguagem executados localmente.
+Objetivo: demonstrar monitoramento e comparação de **3 modelos de famílias e tamanhos distintos** executados localmente via Docker (`http://ollama:11434`), separando **cold start** (aquecimento) de **inferência quente** (streaming).
 
-Tecnologias:
+**Execução em 1 comando a partir da branch `main`:**
 
-- Ollama.
-- Python.
-- OpenTelemetry.
-- OpenObserve.
+```bash
+git checkout ollama
+chmod +x ollama_run.sh
+./ollama_run.sh
+```
 
-Indicadores:
+O script `ollama_run.sh` garante `openobserve` e `otel-collector` ativos, sobe o container `ollama`, baixa os 3 modelos (~8.8 GB total), recompila o Quarkus e reinicia o `quantum-chat` com token de RUM.
 
-- Model name.
-- Inference latency.
-- Input tokens.
-- Output tokens.
-- Tokens per second.
-- Time to First Token (TTFT).
-- Requests per model.
-- Errors and timeouts.
-- GPU utilization, quando disponível.
-- CPU and RAM consumption.
-- Model loading time.
+| Tier | Modelo | Família | Params | Disco (`q4`) | Papel no comparativo |
+|---|---|---|---|---|---|
+| **1 — Leve** | `gemma2:2b` | Google | ~2.6B | ~1.6 GB | Baseline rápido (TTFT baixo e menor consumo) |
+| **2 — Médio** | `phi4-mini` | Microsoft | ~3.8B | ~2.5 GB | Equilíbrio qualidade/latência |
+| **3 — Pesado (Reasoning)** | `deepseek-r1:7b` | DeepSeek | ~7B | ~4.7 GB | *Chain-of-thought* (`thinking`), evidencia salto de tokens, TTFT, CPU e RAM |
 
-O laboratório deverá permitir comparar modelos e observar o impacto do tamanho dos modelos no consumo de infraestrutura.
+Configurações no `docker-compose.yml`:
+- `OLLAMA_MAX_LOADED_MODELS=1` e `OLLAMA_KEEP_ALIVE=5m` (mantém 1 modelo em RAM por vez, evitando OOM em 15 GiB RAM).
+- `OLLAMA_BASE_URL=http://ollama:11434`, `OLLAMA_MODEL=gemma2:2b`, `OLLAMA_TIMEOUT_SECS=180`.
+- `data/` e `ollama-data/` estão ignoradas no `.gitignore`.
+
+- **Endpoints e telemetria no Quarkus (`OllamaResource.java` + `StartWebSocket.java` + `ProfilingResource.java`):**
+  - `GET /ollama/models`: lista modelos instalados com rótulos `Leve`, `Médio` e `Pesado` no seletor do frontend.
+  - `POST /ollama/warmup`: aquece o modelo selecionado (`keep_alive: 5m`, 0 tokens) automaticamente ao trocar de modelo, separando **cold start** (`llm.warmup`) de **inferência quente** (`llm.generate`).
+  - Seletor de tamanho de resposta (`curta` / `media`) com *prompt engineering* via campo `system` + `options.num_predict`.
+  - **Observabilidade de IA completa** no span `llm.generate`: `gen_ai.operation.name="chat"`, `gen_ai.provider.name="ollama"`, `gen_ai.conversation.id`, `user.id`, `gen_ai.request/response.model`, `gen_ai.usage.*_tokens`, `gen_ai.usage.cost`, `gen_ai.response.finish_reasons`, `llm.prompt_eval_duration_ms`, `llm.load_duration_ms`, `llm.ttft_ms`, `llm.has_thinking`, e conversa (`gen_ai.input.messages` / `gen_ai.output.messages`) controlada por `OLLAMA_CAPTURE_CONTENT=true|false` (LGPD).
+  - **Profiling somente no backend** (`async-profiler 4.6` em `Dockerfile.jvm`): `POST /profiling/capture`, `GET /profiling/status`, `GET /profiling/flamegraph/{id}` (com patch `link_table[0]` para ingestão OTLP no OpenObserve `v1.3.0`).
+- **Dashboard comparativo (`dashboard_run.sh`):** cria/atualiza **"AIOps Lab - Comparativo Baseline vs. Ollama"** com 3 abas (`Comparativo LLM & FinOps`, `Impacto na Infra (Antes x Depois)` e `Governanca & LGPD` — valores agregados sem texto bruto).
+
+Comandos:
+
+```bash
+./ollama_run.sh                  # Fluxo completo (stack + ollama + pull + rebuild chat)
+./ollama_run.sh --no-pull        # Sobe stack/ollama e rebuilda chat sem baixar modelos
+./ollama_run.sh --no-chat        # Apenas sobe ollama e baixa os 3 modelos
+./ollama_run.sh --status         # Lista modelos instalados e espaço em ollama-data/
+./ollama_run.sh --test gemma2:2b # Faz 1 prompt curto de teste direto na API do Ollama
+```
+
+O laboratório permite comparar modelos e observar o impacto do tamanho e da arquitetura (*chat* vs. *reasoning*) no consumo de CPU e RAM coletado automaticamente pelo `otel-collector` (`docker_stats`).
 
 ### 4.5 Monitoramento Sintético (Synthetics)
 

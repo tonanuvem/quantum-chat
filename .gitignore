@@ -1,5 +1,6 @@
-# Dados persistentes do OpenObserve
+# Dados persistentes do OpenObserve e Ollama
 data/
+ollama-data/
 
 # Variáveis de ambiente e segredos locais
 .env

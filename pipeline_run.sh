@@ -31,6 +31,7 @@ OPENOBSERVE_PASSWORD="Fiap@123"
 # Nomes das tabelas de enriquecimento gerenciadas por este script
 ET1_NAME="catalogo_servicos_aiops"
 ET2_NAME="catalogo_checks_sla"
+ET3_NAME="catalogo_custos_llm"
 
 # Nomes dos pipelines e funcoes VRL gerenciados por este script
 P1_NAME="aiops_reducao_ruido_sintetico"
@@ -42,6 +43,8 @@ P2_NAME="aiops_higiene_e_enriquecimento_logs"
 P2_FUNC="fn_enriquece_e_filtra_logs"
 P2_SRC="default"
 P2_DST="logs_enriquecidos"
+P2_LLM_FUNC="fn_filtra_apenas_llm"
+P2_LLM_DST="llm_observability"
 
 # ==========================================
 # FUNCOES UTILITARIAS
@@ -113,6 +116,8 @@ upsert_pipeline() {
     local src_stream="$3"
     local func_name="$4"
     local dst_stream="$5"
+    local branch_func="${6:-}"
+    local branch_dst="${7:-}"
 
     local existing_info existing_id existing_ver
     existing_info="$(o2_api GET "/api/${OPENOBSERVE_ORG}/pipelines" \
@@ -124,10 +129,76 @@ upsert_pipeline() {
     payload="$(python3 -c "
 import json, sys
 
-name, desc, org, src, fn, dst, pid, pver = sys.argv[1:9]
+name, desc, org, src, fn, dst, bfn, bdst, pid, pver = sys.argv[1:11]
 n_in = f'{name}_in'
 n_fn = f'{name}_fn'
 n_out = f'{name}_out'
+
+nodes = [
+    {
+        'id': n_in,
+        'io_type': 'input',
+        'position': {'x': 100.0, 'y': 160.0},
+        'data': {
+            'node_type': 'stream',
+            'org_id': org,
+            'stream_name': src,
+            'stream_type': 'logs'
+        }
+    },
+    {
+        'id': n_fn,
+        'io_type': 'default',
+        'position': {'x': 420.0, 'y': 160.0},
+        'data': {
+            'node_type': 'function',
+            'name': fn,
+            'after_flatten': True
+        }
+    },
+    {
+        'id': n_out,
+        'io_type': 'output',
+        'position': {'x': 740.0, 'y': 100.0},
+        'data': {
+            'node_type': 'stream',
+            'org_id': org,
+            'stream_name': dst,
+            'stream_type': 'logs'
+        }
+    }
+]
+edges = [
+    {'id': f'e{n_in}-{n_fn}', 'source': n_in, 'target': n_fn},
+    {'id': f'e{n_fn}-{n_out}', 'source': n_fn, 'target': n_out}
+]
+
+if bfn and bdst:
+    n_bfn = f'{name}_bfn'
+    n_bout = f'{name}_bout'
+    nodes.append({
+        'id': n_bfn,
+        'io_type': 'default',
+        'position': {'x': 640.0, 'y': 260.0},
+        'data': {
+            'node_type': 'function',
+            'name': bfn,
+            'after_flatten': True
+        }
+    })
+    nodes.append({
+        'id': n_bout,
+        'io_type': 'output',
+        'position': {'x': 940.0, 'y': 260.0},
+        'data': {
+            'node_type': 'stream',
+            'org_id': org,
+            'stream_name': bdst,
+            'stream_type': 'logs'
+        }
+    })
+    edges.append({'id': f'e{n_fn}-{n_bfn}', 'source': n_fn, 'target': n_bfn})
+    edges.append({'id': f'e{n_bfn}-{n_bout}', 'source': n_bfn, 'target': n_bout})
 
 doc = {
     'name': name,
@@ -141,51 +212,15 @@ doc = {
         'stream_name': src,
         'stream_type': 'logs'
     },
-    'nodes': [
-        {
-            'id': n_in,
-            'io_type': 'input',
-            'position': {'x': 100.0, 'y': 160.0},
-            'data': {
-                'node_type': 'stream',
-                'org_id': org,
-                'stream_name': src,
-                'stream_type': 'logs'
-            }
-        },
-        {
-            'id': n_fn,
-            'io_type': 'default',
-            'position': {'x': 420.0, 'y': 160.0},
-            'data': {
-                'node_type': 'function',
-                'name': fn,
-                'after_flatten': True
-            }
-        },
-        {
-            'id': n_out,
-            'io_type': 'output',
-            'position': {'x': 740.0, 'y': 160.0},
-            'data': {
-                'node_type': 'stream',
-                'org_id': org,
-                'stream_name': dst,
-                'stream_type': 'logs'
-            }
-        }
-    ],
-    'edges': [
-        {'id': f'e{n_in}-{n_fn}', 'source': n_in, 'target': n_fn},
-        {'id': f'e{n_fn}-{n_out}', 'source': n_fn, 'target': n_out}
-    ]
+    'nodes': nodes,
+    'edges': edges
 }
 if pid:
     doc['pipeline_id'] = pid
 if pver != '':
     doc['version'] = int(pver)
 print(json.dumps(doc))
-" "$name" "$description" "$OPENOBSERVE_ORG" "$src_stream" "$func_name" "$dst_stream" "$existing_id" "$existing_ver")"
+" "$name" "$description" "$OPENOBSERVE_ORG" "$src_stream" "$func_name" "$dst_stream" "$branch_func" "$branch_dst" "$existing_id" "$existing_ver")"
 
     if [[ -n "$existing_id" ]]; then
         o2_api PUT "/api/${OPENOBSERVE_ORG}/pipelines" -d "$payload" >/dev/null
@@ -242,6 +277,16 @@ Quantum Chat - TCP 8080,Conectividade da API,ALTA,50,Time Plataforma
 OpenObserve - TCP 5080,Conectividade do O2,MEDIA,50,Time Observabilidade
 EOF
     upsert_enrichment_table "$ET2_NAME" "$csv_checks"
+
+    local csv_llm
+    read -r -d '' csv_llm <<'EOF' || true
+model_name,familia,parametros_b,tier,custo_in_1k_usd,custo_out_1k_usd
+gemma2:2b,Google Gemma 2,2.6,leve,0.0001,0.0002
+phi4-mini,Microsoft Phi-4,3.8,medio,0.0003,0.0006
+phi4-mini:latest,Microsoft Phi-4,3.8,medio,0.0003,0.0006
+deepseek-r1:7b,DeepSeek R1,7.6,pesado_reasoning,0.0006,0.0020
+EOF
+    upsert_enrichment_table "$ET3_NAME" "$csv_llm"
 
     echo
 
@@ -324,22 +369,66 @@ if !exists(.severity) && exists(.body) {
         .severity = "INFO"
     }
 }
+
+# AIOps - LLM Observability & FinOps for AI: extrai metricas dos logs OTel do Quarkus
+# (apenas do log estruturado nativo do Quarkus, evitando duplicacao com filelog/docker)
+if exists(.service_name) && string!(.service_name) == "quantum-chat" && exists(.body) {
+    raw_body = string!(.body)
+    if starts_with(raw_body, "event=llm_") {
+        kv, kverr = parse_key_value(raw_body)
+        if kverr == null && exists(kv.event) {
+            .llm_event = string!(kv.event)
+            .llm_model = string(kv.model) ?? "unknown"
+            .llm_status = string(kv.status) ?? "unknown"
+            .llm_response_length = string(kv.response_length) ?? ""
+            .llm_ttft_ms = to_float(kv.ttft_ms) ?? 0.0
+            .llm_total_ms = to_float(kv.total_ms) ?? 0.0
+            .llm_load_ms = to_float(kv.load_ms) ?? 0.0
+            .llm_input_tokens = to_int(kv.input_tokens) ?? 0
+            .llm_output_tokens = to_int(kv.output_tokens) ?? 0
+            .llm_tok_per_sec = to_float(kv.tok_per_sec) ?? 0.0
+
+            cost, cerr = get_enrichment_table_record("catalogo_custos_llm", {"model_name": .llm_model})
+            if cerr == null {
+                .llm_familia = cost.familia
+                .llm_parametros_b = to_float(cost.parametros_b) ?? 0.0
+                .llm_tier = cost.tier
+                cin = to_float(cost.custo_in_1k_usd) ?? 0.0
+                cout = to_float(cost.custo_out_1k_usd) ?? 0.0
+                .llm_custo_estimado_usd = ((to_float(.llm_input_tokens) / 1000.0) * cin) + ((to_float(.llm_output_tokens) / 1000.0) * cout)
+            }
+        }
+    }
+}
+
 .pipeline_stage = "aiops_higiene_e_enriquecimento_logs"
 .
 EOF
     upsert_function "$P2_FUNC" "$vrl_p2"
+
+    local vrl_llm_branch
+    read -r -d '' vrl_llm_branch <<'EOF' || true
+# Branch LLM Observability: roteia apenas eventos estruturados event=llm_* para llm_observability
+if !exists(.llm_event) {
+    abort
+}
+.pipeline_stage = "aiops_telemetria_llm_observabilidade"
+.
+EOF
+    upsert_function "$P2_LLM_FUNC" "$vrl_llm_branch"
+
     upsert_pipeline "$P2_NAME" \
-        "AIOps - Higiene e Enriquecimento Semantico: remove ruido repetitivo de kernel audit (type=1400), classifica origem, anexa contexto CMDB de catalogo_servicos_aiops e normaliza severidade em logs_enriquecidos." \
-        "$P2_SRC" "$P2_FUNC" "$P2_DST"
+        "AIOps - Higiene, Enriquecimento CMDB e Branch LLM Observability: remove kernel audit, classifica origem, enriquece com catalogo_servicos_aiops/catalogo_custos_llm e roteia eventos llm_* para llm_observability." \
+        "$P2_SRC" "$P2_FUNC" "$P2_DST" "$P2_LLM_FUNC" "$P2_LLM_DST"
 
     echo
     echo "=========================================="
     echo "     PIPELINES AIOPS - OPENOBSERVE"
     echo "=========================================="
     ok "Tabelas de enriquecimento e pipelines ativos (real-time)."
-    echo "  Tabelas: ${ET1_NAME}, ${ET2_NAME}"
+    echo "  Tabelas: ${ET1_NAME}, ${ET2_NAME}, ${ET3_NAME}"
     echo "  1) ${P1_NAME}: ${P1_SRC} -> ${P1_DST}"
-    echo "  2) ${P2_NAME}: ${P2_SRC} -> ${P2_DST}"
+    echo "  2) ${P2_NAME}: ${P2_SRC} -> ${P2_DST} (+ branch ${P2_LLM_DST})"
     echo
     info "Nota didatica: os streams originais (${P1_SRC} e ${P2_SRC}) continuam"
     echo "  preservados, permitindo comparar o volume bruto vs. filtrado."
@@ -400,7 +489,7 @@ clean_all() {
         fi
     done
 
-    for f_name in "$P1_FUNC" "$P2_FUNC"; do
+    for f_name in "$P1_FUNC" "$P2_FUNC" "$P2_LLM_FUNC"; do
         if o2_api DELETE "/api/${OPENOBSERVE_ORG}/functions/${f_name}" >/dev/null 2>&1; then
             ok "Funcao VRL removida: ${f_name}"
         else
@@ -408,7 +497,7 @@ clean_all() {
         fi
     done
 
-    for et_name in "$ET1_NAME" "$ET2_NAME"; do
+    for et_name in "$ET1_NAME" "$ET2_NAME" "$ET3_NAME"; do
         if o2_api DELETE "/api/${OPENOBSERVE_ORG}/streams/${et_name}?type=enrichment_tables" >/dev/null 2>&1; then
             ok "Tabela de enriquecimento removida: ${et_name}"
         else

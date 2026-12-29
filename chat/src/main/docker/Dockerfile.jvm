@@ -80,10 +80,19 @@
 # You can find more information about the UBI base runtime images and their configuration here:
 # https://rh-openjdk.github.io/redhat-openjdk-containers/
 ###
+FROM registry.access.redhat.com/ubi10/ubi-minimal:latest AS profiler-dl
+ARG ASPROF_VERSION=4.6
+RUN microdnf install -y tar gzip curl ca-certificates && microdnf clean all \
+    && mkdir -p /opt/async-profiler \
+    && curl -fsSL "https://github.com/async-profiler/async-profiler/releases/download/v${ASPROF_VERSION}/async-profiler-${ASPROF_VERSION}-linux-x64.tar.gz" \
+       | tar -xz -C /opt/async-profiler --strip-components=1
+
 FROM registry.access.redhat.com/ubi10/openjdk-21-runtime:1.24
 
 ENV LANGUAGE='en_US:en'
 
+# async-profiler 4.6 para Continuous Profiling (-e ctimer / wall / alloc) sem root
+COPY --from=profiler-dl --chown=185 /opt/async-profiler /opt/async-profiler
 
 # We make four distinct layers so if there are application changes the library layers can be re-used
 COPY --chown=185 target/quarkus-app/lib/ /deployments/lib/

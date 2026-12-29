@@ -1,0 +1,29 @@
+# Dados persistentes do OpenObserve
+data/
+
+# Variáveis de ambiente e segredos locais
+.env
+.env.*
+*.pem
+*.key
+
+# Artefatos de build Java / Maven
+target/
+
+# Artefatos de profiling (async-profiler / JFR)
+*.pb
+*.jfr
+flamegraph*.html
+
+# Logs e arquivos temporários
+*.log
+*.tmp
+*.swp
+*.swo
+*~
+
+# IDEs e Sistema Operacional
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

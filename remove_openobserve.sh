@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 #
 # remove_openobserve.sh
@@ -137,25 +136,32 @@ fi
 # REMOVER DADOS
 # ==========================================
 
-if [[ "$PURGE" == "true" ]]; then
+if [[ -d "$DATA_DIR" || -L "$DATA_DIR" ]]; then
 
-    if [[ -d "$DATA_DIR" ]]; then
+    info "Removendo dados persistentes (${DATA_DIR})..."
 
-        info "Removendo dados persistentes..."
-
-        rm -rf -- "$DATA_DIR"
-
-        ok "Dados removidos."
-
-    else
-
-        warn "Diretorio de dados nao encontrado."
-
+    if ! rm -rf -- "$DATA_DIR" 2>/dev/null; then
+        if [[ "$EUID" -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
+            warn "Permissao insuficiente para remover ${DATA_DIR}. Tentando com sudo..."
+            sudo rm -rf -- "$DATA_DIR"
+        else
+            rm -rf -- "$DATA_DIR"
+        fi
     fi
 
-    # ======================================
-    # REMOVER IMAGEM
-    # ======================================
+    ok "Dados e diretorio removidos: ${DATA_DIR}"
+
+else
+
+    warn "Diretorio de dados nao encontrado: ${DATA_DIR}"
+
+fi
+
+# ==========================================
+# REMOVER IMAGEM (APENAS COM --purge)
+# ==========================================
+
+if [[ "$PURGE" == "true" ]]; then
 
     if docker image inspect "$IMAGE" >/dev/null 2>&1; then
 
@@ -175,17 +181,11 @@ if [[ "$PURGE" == "true" ]]; then
 
 else
 
-    # ======================================
-    # PRESERVAR DADOS
-    # ======================================
+    echo
+    info "Imagem Docker preservada: ${IMAGE}"
 
     echo
-    info "Dados persistentes preservados."
-
-    echo "Diretorio: ${DATA_DIR}"
-
-    echo
-    info "Para remover tambem os dados e a imagem:"
+    info "Para remover tambem a imagem Docker:"
     echo "  $0 --purge"
 
 fi
@@ -200,9 +200,9 @@ echo "       PROCESSO FINALIZADO"
 echo "=========================================="
 
 if [[ "$PURGE" == "true" ]]; then
-    ok "OpenObserve removido completamente."
+    ok "OpenObserve removido completamente (container, dados e imagem)."
 else
-    ok "Container removido. Dados preservados."
+    ok "Container e dados removidos. Imagem preservada."
 fi
 
 echo "=========================================="

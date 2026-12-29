@@ -1,0 +1,114 @@
+# OpenTelemetry Collector - FIAP Observability Lab
+# Fluxo: Quarkus Chat + Ubuntu + Docker -> OTel Collector -> OpenObserve
+
+receivers:
+  # Traces, metricas e logs vindos do Quarkus Chat (OTLP)
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+  # Metricas do host Ubuntu (CPU, memoria, disco, filesystem, load, rede)
+  hostmetrics:
+    root_path: /hostfs
+    collection_interval: 15s
+    scrapers:
+      cpu:
+      memory:
+        metrics:
+          system.memory.utilization:
+            enabled: true
+      disk:
+      filesystem:
+      load:
+      network:
+
+  # Metricas dos containers Docker
+  docker_stats:
+    endpoint: unix:///var/run/docker.sock
+    collection_interval: 15s
+
+  # Metricas internas do proprio OpenObserve (endpoint Prometheus /metrics)
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: openobserve
+          scrape_interval: 15s
+          metrics_path: /metrics
+          static_configs:
+            - targets: ['openobserve:5080']
+
+  # Logs do Ubuntu (syslog e auth.log)
+  filelog/ubuntu:
+    include:
+      - /host/var/log/syslog
+      - /host/var/log/auth.log
+    start_at: end
+    include_file_name: true
+
+  # Logs dos containers Docker (stdout/stderr JSON)
+  filelog/docker:
+    include:
+      - /var/lib/docker/containers/*/*-json.log
+    start_at: end
+    include_file_path: true
+    operators:
+      - type: json_parser
+        timestamp:
+          parse_from: attributes.time
+          layout: '%Y-%m-%dT%H:%M:%S.%LZ'
+
+processors:
+  # Adiciona atributos de host e SO (host.name, os.type) exigidos pela tela Infra > Hosts
+  resourcedetection/system:
+    detectors: [system]
+    override: false
+    system:
+      hostname_sources: ["os"]
+      resource_attributes:
+        host.name:
+          enabled: true
+        os.type:
+          enabled: true
+
+  # Sobrescreve host.name para exibir o hostname real da VM em vez de "otel-collector"
+  resource/host:
+    attributes:
+      - key: host.name
+        value: fiaplab-1-aluno
+        action: upsert
+
+  batch:
+    timeout: 5s
+
+exporters:
+  # Envio via OTLP/HTTP para o OpenObserve (mesma rede do docker-compose)
+  otlphttp:
+    endpoint: http://openobserve:5080/api/default
+    headers:
+      # Base64 de quantum@fiap.com.br:Fiap@123
+      Authorization: Basic cXVhbnR1bUBmaWFwLmNvbS5icjpGaWFwQDEyMw==
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp]
+
+    metrics:
+      receivers: [otlp, docker_stats, prometheus]
+      processors: [batch]
+      exporters: [otlphttp]
+
+    metrics/host:
+      receivers: [hostmetrics]
+      processors: [resourcedetection/system, resource/host, batch]
+      exporters: [otlphttp]
+
+    logs:
+      receivers: [otlp, filelog/ubuntu, filelog/docker]
+      processors: [batch]
+      exporters: [otlphttp]

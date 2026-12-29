@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 #
 # OpenObserve OSS - Self Hosted
@@ -18,9 +17,12 @@ HTTP_PORT="5080"
 GRPC_PORT="5081"
 
 ROOT_EMAIL="quantum@fiap.com.br"
-ROOT_PASSWORD="fiap"
+ROOT_PASSWORD="Fiap@123"
 
-DATA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/data"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
+SERVICE_NAME="openobserve"
+DATA_DIR="${SCRIPT_DIR}/data"
 
 # ==========================================
 # FUNCOES
@@ -54,6 +56,16 @@ fi
 if ! docker info >/dev/null 2>&1; then
     error "Docker nao esta ativo ou sem permissao."
     echo "Execute: sudo systemctl start docker"
+    exit 1
+fi
+
+if ! docker compose version >/dev/null 2>&1; then
+    error "Docker Compose plugin nao disponivel."
+    exit 1
+fi
+
+if [[ ! -f "$COMPOSE_FILE" ]]; then
+    error "Arquivo docker-compose.yml nao encontrado: ${COMPOSE_FILE}"
     exit 1
 fi
 
@@ -114,30 +126,12 @@ info "Preparando diretorio de dados..."
 mkdir -p "$DATA_DIR"
 
 # ==========================================
-# BAIXAR IMAGEM
+# INICIAR OPENOBSERVE VIA DOCKER COMPOSE
 # ==========================================
 
-info "Baixando imagem OpenObserve OSS..."
+info "Iniciando OpenObserve via Docker Compose (${COMPOSE_FILE})..."
 
-docker pull "$IMAGE"
-
-# ==========================================
-# INICIAR OPENOBSERVE
-# ==========================================
-
-info "Iniciando OpenObserve..."
-
-docker run -d \
-    --name "$CONTAINER_NAME" \
-    --hostname openobserve \
-    --restart unless-stopped \
-    -p "${HTTP_PORT}:5080" \
-    -p "${GRPC_PORT}:5081" \
-    -v "${DATA_DIR}:/data" \
-    -e ZO_DATA_DIR="/data" \
-    -e ZO_ROOT_USER_EMAIL="$ROOT_EMAIL" \
-    -e ZO_ROOT_USER_PASSWORD="$ROOT_PASSWORD" \
-    "$IMAGE"
+docker compose -f "$COMPOSE_FILE" up -d "$SERVICE_NAME"
 
 # ==========================================
 # AGUARDAR INICIALIZACAO

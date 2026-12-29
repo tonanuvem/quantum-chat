@@ -50,9 +50,15 @@ public class StartWebSocket {
             .getOrDefault("OLLAMA_MODEL", "gemma2:2b");
     private static final int TIMEOUT_SECS = parsePositiveInt(
             System.getenv().get("OLLAMA_TIMEOUT_SECS"), 180);
-    // Opt-in para gravar conteúdo de prompts/respostas nos traces (controle LGPD/PII)
-    private static final boolean CAPTURE_CONTENT = Boolean.parseBoolean(
+    // Feature toggles via variaveis de ambiente (demonstracao de LGPD, guardrails, A/B e feedback)
+    static final boolean CAPTURE_CONTENT = Boolean.parseBoolean(
             System.getenv().getOrDefault("OLLAMA_CAPTURE_CONTENT", "true"));
+    static final String PROMPT_VERSION = System.getenv()
+            .getOrDefault("LLM_PROMPT_VERSION", "v1").trim();
+    static final boolean GUARDRAILS_ENABLED = Boolean.parseBoolean(
+            System.getenv().getOrDefault("LLM_GUARDRAILS_ENABLED", "true"));
+    static final boolean FEEDBACK_ENABLED = Boolean.parseBoolean(
+            System.getenv().getOrDefault("LLM_FEEDBACK_ENABLED", "true"));
     private static final int MAX_CONTENT_CHARS = 4000;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -237,6 +243,12 @@ public class StartWebSocket {
             temperature = 0.3;
         }
 
+        final String promptVersionTag = responseLength + "-" + PROMPT_VERSION;
+        final GuardrailsService.Result gr = GuardrailsService.checkInput(prompt, GUARDRAILS_ENABLED);
+        final String effectivePrompt = gr.sanitizedText();
+        final String guardrailAction = gr.action().name().toLowerCase();
+        final String guardrailReason = gr.reason();
+
         final Span span = tracer.spanBuilder("llm.generate")
                 .setSpanKind(SpanKind.CLIENT)
                 .setAttribute("gen_ai.operation.name", "chat")
@@ -250,9 +262,16 @@ public class StartWebSocket {
                 .setAttribute("gen_ai.request.stream", true)
                 .setAttribute("gen_ai.request.temperature", temperature)
                 .setAttribute("gen_ai.request.max_tokens", numPredict)
+                .setAttribute("gen_ai.prompt.version", promptVersionTag)
                 .setAttribute("llm.response_length", responseLength)
+                .setAttribute("guardrail.enabled", GUARDRAILS_ENABLED)
+                .setAttribute("guardrail.triggered", gr.triggered())
+                .setAttribute("guardrail.action", guardrailAction)
+                .setAttribute("guardrail.reason", guardrailReason)
                 .setAttribute("server.address", OLLAMA_BASE_URL)
                 .startSpan();
+
+        final String traceId = span.getSpanContext().getTraceId();
 
         if (CAPTURE_CONTENT) {
             try {
@@ -260,9 +279,35 @@ public class StartWebSocket {
                         Map.of("role", "system", "parts", java.util.List.of(
                                 Map.of("type", "text", "content", truncate(systemPrompt)))),
                         Map.of("role", "user", "parts", java.util.List.of(
-                                Map.of("type", "text", "content", truncate(prompt))))));
+                                Map.of("type", "text", "content", truncate(effectivePrompt))))));
                 span.setAttribute("gen_ai.input.messages", inputMessagesJson);
             } catch (Exception ignored) {
+            }
+        }
+
+        // Guardrail: bloqueia prompt injection antes de consumir CPU/tokens no Ollama
+        if (gr.action() == GuardrailsService.Action.BLOCK_INJECTION) {
+            try (Scope ignored = span.makeCurrent()) {
+                span.setStatus(StatusCode.ERROR, "Guardrail blocked prompt injection");
+                LOG.warnf(
+                        "event=llm_guardrail model=%s status=blocked prompt_version=%s response_length=%s guardrail_action=%s guardrail_reason=%s user=%s",
+                        model, promptVersionTag, responseLength, guardrailAction, guardrailReason, username);
+            } finally {
+                span.end();
+            }
+            broadcastJson(Map.of(
+                    "type", "bot_error",
+                    "id", msgId,
+                    "text", "Guardrail ativado: solicitação bloqueada por possível tentativa de prompt injection."));
+            return;
+        }
+
+        // Guardrail: registra mascaramento de PII e continua inferência com texto sanitizado
+        if (gr.action() == GuardrailsService.Action.REDACT_PII) {
+            try (Scope ignored = span.makeCurrent()) {
+                LOG.warnf(
+                        "event=llm_guardrail model=%s status=redacted prompt_version=%s response_length=%s guardrail_action=%s guardrail_reason=%s user=%s",
+                        model, promptVersionTag, responseLength, guardrailAction, guardrailReason, username);
             }
         }
 
@@ -289,7 +334,7 @@ public class StartWebSocket {
             jsonBody = MAPPER.writeValueAsString(Map.of(
                     "model", model,
                     "system", systemPrompt,
-                    "prompt", prompt,
+                    "prompt", effectivePrompt,
                     "stream", true,
                     "options", Map.of("num_predict", numPredict, "temperature", temperature)));
         } catch (Exception e) {
@@ -401,11 +446,12 @@ public class StartWebSocket {
 
                         if (CAPTURE_CONTENT) {
                             try {
+                                String safeOutput = GuardrailsService.sanitizeOutput(assistantBuf.toString(), GUARDRAILS_ENABLED);
                                 String outputMessagesJson = MAPPER.writeValueAsString(java.util.List.of(
                                         Map.of("role", "assistant",
                                                 "finish_reason", doneReason[0],
                                                 "parts", java.util.List.of(
-                                                        Map.of("type", "text", "content", truncate(assistantBuf.toString()))))));
+                                                        Map.of("type", "text", "content", truncate(safeOutput))))));
                                 span.setAttribute("gen_ai.output.messages", outputMessagesJson);
                             } catch (Exception ignored) {
                             }
@@ -413,8 +459,9 @@ public class StartWebSocket {
 
                         try (Scope ignored = span.makeCurrent()) {
                             LOG.infof(
-                                    "event=llm_generate model=%s status=ok response_length=%s ttft_ms=%d total_ms=%.1f load_ms=%d input_tokens=%d output_tokens=%d tok_per_sec=%.2f",
-                                    model, responseLength, ttftMs.get(), totalMs, loadDurationMs.get(),
+                                    "event=llm_generate model=%s status=ok response_length=%s prompt_version=%s guardrail_action=%s guardrail_reason=%s ttft_ms=%d total_ms=%.1f load_ms=%d input_tokens=%d output_tokens=%d tok_per_sec=%.2f",
+                                    model, responseLength, promptVersionTag, guardrailAction, guardrailReason,
+                                    ttftMs.get(), totalMs, loadDurationMs.get(),
                                     inputTokens.get(), outputTokens.get(), tokPerSec);
                         } finally {
                             span.end();
@@ -423,8 +470,14 @@ public class StartWebSocket {
                         Map<String, Object> metrics = new LinkedHashMap<>();
                         metrics.put("type", "bot_metrics");
                         metrics.put("id", msgId);
+                        metrics.put("traceId", traceId);
                         metrics.put("model", model);
                         metrics.put("responseLength", responseLength);
+                        metrics.put("promptVersion", promptVersionTag);
+                        metrics.put("guardrailAction", guardrailAction);
+                        metrics.put("guardrailReason", guardrailReason);
+                        metrics.put("feedbackEnabled", FEEDBACK_ENABLED);
+                        metrics.put("user", username);
                         metrics.put("ttftMs", Math.max(0, ttftMs.get()));
                         metrics.put("totalMs", Math.round(totalMs));
                         metrics.put("loadMs", loadDurationMs.get());

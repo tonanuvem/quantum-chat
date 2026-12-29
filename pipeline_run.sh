@@ -46,6 +46,11 @@ P2_DST="logs_enriquecidos"
 P2_LLM_FUNC="fn_filtra_apenas_llm"
 P2_LLM_DST="llm_observability"
 
+P3_NAME="aiops_mascaramento_lgpd_e_ux"
+P3_FUNC="fn_mascara_lgpd_e_ux"
+P3_SRC="_rumdata"
+P3_DST="rum_qualidade"
+
 # ==========================================
 # FUNCOES UTILITARIAS
 # ==========================================
@@ -381,6 +386,11 @@ if exists(.service_name) && string!(.service_name) == "quantum-chat" && exists(.
             .llm_model = string(kv.model) ?? "unknown"
             .llm_status = string(kv.status) ?? "unknown"
             .llm_response_length = string(kv.response_length) ?? ""
+            .llm_prompt_version = string(kv.prompt_version) ?? ""
+            .llm_guardrail_action = string(kv.guardrail_action) ?? "allow"
+            .llm_guardrail_reason = string(kv.guardrail_reason) ?? "none"
+            .llm_feedback_score = to_int(kv.score) ?? 0
+            .llm_target_trace_id = string(kv.target_trace_id) ?? ""
             .llm_ttft_ms = to_float(kv.ttft_ms) ?? 0.0
             .llm_total_ms = to_float(kv.total_ms) ?? 0.0
             .llm_load_ms = to_float(kv.load_ms) ?? 0.0
@@ -422,6 +432,36 @@ EOF
         "$P2_SRC" "$P2_FUNC" "$P2_DST" "$P2_LLM_FUNC" "$P2_LLM_DST"
 
     echo
+
+    # 3. Pipeline: AIOps - Mascaramento LGPD & Qualidade UX no _rumdata
+    local vrl_p3
+    read -r -d '' vrl_p3 <<'EOF' || true
+# Anonimizacao simples de IPv4 (LGPD - minimizacao de dados pessoais)
+if exists(.ip) {
+    parts = split(string!(.ip), ".")
+    if length(parts) == 4 {
+        .ip = string!(parts[0]) + "." + string!(parts[1]) + "." + string!(parts[2]) + ".0"
+    }
+    .lgpd_ip_mascarado = true
+} else {
+    .lgpd_ip_mascarado = false
+}
+
+# Feature engineering de UX para AIOps (INP > 200ms, frustracao ou erro JS)
+inp_ms = (to_float(.view_interaction_to_next_paint) ?? 0.0) / 1000000.0
+frust = to_int(.view_frustration_count) ?? 0
+errs = to_int(.view_error_count) ?? 0
+.inp_ms = inp_ms
+.ux_alerta = (frust > 0 || errs > 0 || inp_ms > 200.0)
+.pipeline_stage = "aiops_mascaramento_lgpd_e_ux"
+.
+EOF
+    upsert_function "$P3_FUNC" "$vrl_p3"
+    upsert_pipeline "$P3_NAME" \
+        "AIOps - Mascaramento LGPD & Qualidade UX: anonimiza IPv4 em _rumdata, calcula inp_ms e sinaliza ux_alerta em rum_qualidade." \
+        "$P3_SRC" "$P3_FUNC" "$P3_DST"
+
+    echo
     echo "=========================================="
     echo "     PIPELINES AIOPS - OPENOBSERVE"
     echo "=========================================="
@@ -429,6 +469,7 @@ EOF
     echo "  Tabelas: ${ET1_NAME}, ${ET2_NAME}, ${ET3_NAME}"
     echo "  1) ${P1_NAME}: ${P1_SRC} -> ${P1_DST}"
     echo "  2) ${P2_NAME}: ${P2_SRC} -> ${P2_DST} (+ branch ${P2_LLM_DST})"
+    echo "  3) ${P3_NAME}: ${P3_SRC} -> ${P3_DST}"
     echo
     info "Nota didatica: os streams originais (${P1_SRC} e ${P2_SRC}) continuam"
     echo "  preservados, permitindo comparar o volume bruto vs. filtrado."
@@ -478,7 +519,7 @@ for t in items:
 
 clean_all() {
     local p_name f_name et_name pid
-    for p_name in "$P1_NAME" "$P2_NAME"; do
+    for p_name in "$P1_NAME" "$P2_NAME" "$P3_NAME"; do
         pid="$(o2_api GET "/api/${OPENOBSERVE_ORG}/pipelines" \
             | python3 -c "import sys,json; items=json.load(sys.stdin).get('list',[]); print(next((p.get('pipeline_id','') for p in items if p.get('name')==sys.argv[1]), ''))" "$p_name")"
         if [[ -n "$pid" ]]; then
@@ -489,7 +530,7 @@ clean_all() {
         fi
     done
 
-    for f_name in "$P1_FUNC" "$P2_FUNC" "$P2_LLM_FUNC"; do
+    for f_name in "$P1_FUNC" "$P2_FUNC" "$P2_LLM_FUNC" "$P3_FUNC"; do
         if o2_api DELETE "/api/${OPENOBSERVE_ORG}/functions/${f_name}" >/dev/null 2>&1; then
             ok "Funcao VRL removida: ${f_name}"
         else

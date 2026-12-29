@@ -121,7 +121,8 @@ quantum-chat/
 ├── chat/                         # Aplicação Java + Quarkus (REST + WebSocket + index.html)
 │
 ├── ollama_run.sh                 # Sobe stack + ollama, baixa 3 modelos e rebuilda o chat
-├── dashboard_run.sh              # Provisiona o dashboard comparativo (3 abas, 15 painéis)
+├── dashboard_run.sh              # Provisiona o dashboard comparativo (3 abas, 17 painéis)
+├── alerts_run.sh                 # Configura alertas AIOps/LLM e webhook Microsoft Teams
 │
 ├── sonda_sintetica.sh            # Checks nativos Synthetics (HTTP/TCP) + POST /apichat didático
 ├── pipeline_run.sh               # Pipelines VRL de AIOps (redução de ruído e enriquecimento)
@@ -298,7 +299,8 @@ Pipelines ativos:
 | Conceito AIOps | Nome do Pipeline | Função VRL | Fluxo | O que faz |
 |---|---|---|---|---|
 | **Redução de Ruído** *(Noise Reduction)* | `aiops_reducao_ruido_sintetico` | `fn_descarta_ruido_sintetico` | `synthetics_results` → `synthetics_reais` | Descarta erros falsos de `error_source="dispatch"`, enriquece com `catalogo_checks_sla` (calculando `sla_violado`) e preserva apenas medições reais |
-| **Higiene & Enriquecimento** *(FinOps + Context)* | `aiops_higiene_e_enriquecimento_logs` | `fn_enriquece_e_filtra_logs` | `default` → `logs_enriquecidos` | Descarta ruído repetitivo `kernel: audit: type=1400`, classifica `origem`, enriquece com `catalogo_servicos_aiops` (CMDB/runbook) e normaliza `severity` (`INFO`, `WARN`, `ERROR`) |
+| **Higiene, CMDB & Branch LLM** *(FinOps + Context)* | `aiops_higiene_e_enriquecimento_logs` | `fn_enriquece_e_filtra_logs` + `fn_filtra_apenas_llm` | `default` → `logs_enriquecidos` *(+ branch `llm_observability`)* | Descarta ruído `kernel: audit: type=1400`, classifica `origem`, enriquece com `catalogo_servicos_aiops`/`catalogo_custos_llm`, normaliza `severity` e roteia eventos `llm_*` (incluindo `guardrail`, `feedback` e `prompt_version`) |
+| **Privacidade LGPD & UX** *(Data Minimization)* | `aiops_mascaramento_lgpd_e_ux` | `fn_mascara_lgpd_e_ux` | `_rumdata` → `rum_qualidade` | Anonimiza IPv4 (último octeto `.0`), calcula `inp_ms` e sinaliza `ux_alerta` (INP > 200 ms, frustração ou erro JS) |
 
 Tabelas de Enriquecimento (*Enrichment Tables*) gerenciadas pelo mesmo script (funcionam como um mini-CMDB/catálogo CSV consultado em tempo real via `get_enrichment_table_record` no VRL):
 
@@ -306,14 +308,9 @@ Tabelas de Enriquecimento (*Enrichment Tables*) gerenciadas pelo mesmo script (f
 |---|---|---|---|
 | `catalogo_servicos_aiops` | `origem` | `aiops_higiene_e_enriquecimento_logs` | `servico_negocio`, `time_responsavel`, `criticidade`, `sla_alvo_pct`, `centro_custo`, `runbook` |
 | `catalogo_checks_sla` | `synthetics_name` | `aiops_reducao_ruido_sintetico` | `jornada`, `criticidade`, `equipe_oncall`, `limite_latencia_ms` e cálculo booleano `sla_violado` |
-| `catalogo_custos_llm` *(pós-Ollama)* | `model_name` | `aiops_telemetria_llm_observabilidade` | Custos equivalentes por 1K tokens e perfil do modelo para **FinOps for AI** |
+| `catalogo_custos_llm` | `model_name` | `aiops_higiene_e_enriquecimento_logs` *(branch `llm_observability`)* | Custos equivalentes por 1K tokens (`custo_in_1k_usd`, `custo_out_1k_usd`), `familia`, `parametros_b` e `tier` |
 
-Os streams originais (`synthetics_results` e `default`) permanecem intactos para permitir comparar **antes vs. depois** em aula.
-
-Próximos pipelines planejados:
-
-- **`aiops_mascaramento_lgpd_e_ux`** (`_rumdata` → `rum_qualidade`): anonimização de IPv4 (LGPD) e flag `ux_alerta` (frustração, erro JS ou INP > 200 ms).
-- **`aiops_telemetria_llm_observabilidade`** *(pós-Ollama)*: extração de modelo, latência, tokens e erros em um stream dedicado `llm_observabilidade`.
+Os streams originais (`synthetics_results`, `default` e `_rumdata`) permanecem intactos para permitir comparar **antes vs. depois** em aula.
 
 Comandos:
 
@@ -324,17 +321,60 @@ chmod +x pipeline_run.sh
 ./pipeline_run.sh --clean    # Remove os pipelines, funções e tabelas criados pelo script
 ```
 
-### 4.7 Continuous Profiling *(planejado após o Ollama)*
+### 4.7 Governança LLM, Guardrails, Feedback e Alertas Teams *(branch `ollama-governanca`)*
 
-Objetivo: identificar quais funções do backend Quarkus consomem CPU ou ficam bloqueadas em I/O durante o processamento — incluindo chamadas futuras ao Ollama local.
+Objetivo: demonstrar **governança de IA**, **LGPD**, **segurança de prompts**, **qualidade percebida** e **resposta a incidentes** com *feature toggles* via variáveis de ambiente (sem alterar código durante a aula).
 
-Avaliação validada no ambiente atual:
+**Feature toggles no `docker-compose.yml`:**
 
-- **Stack:** Quarkus `4.0.2.1` + Java `21` em modo JVM (`Dockerfile.jvm`) + `async-profiler 4.5+` (versões anteriores emitem schema OTLP antigo incompatível).
-- **Backend OpenObserve:** ingestão OTLP Profiles já ativa em `v1.3.0` OSS (`POST /api/default/v1development/profiles` → `200 OK`; `otelcol-contrib 0.167.0` compatível).
-- **Restrição de kernel:** o host possui `kernel.perf_event_paranoid = 4` e o container roda sem privilégios (`USER 185`). Por isso, deve-se usar **`-e ctimer`** (ou `-e itimer`) para CPU real sem root, e **`-e wall`** para enxergar esperas de I/O (essencial nas chamadas ao Ollama).
-- **Saídas planejadas:** Flamegraph HTML interativo embutido/aberto pelo frontend HTML+JS (`index.html`) + exportação `-o otlp --total` para o OpenObserve.
-- **Dimensionamento para Ollama (2 vCPUs, 15 GiB RAM, sem GPU):** priorizar modelos pequenos/quantizados (`llama3.2:1b`, `qwen2.5:1.5b`) configurados via `OLLAMA_BASE_URL` e `extra_hosts` no `docker-compose.yml`, evitando bloquear o event loop do Vert.x.
+| Variável | Padrão | Efeito |
+|---|---|---|
+| `OLLAMA_CAPTURE_CONTENT` | `true` | Liga/desliga gravação de `gen_ai.input.messages` e `gen_ai.output.messages` (demo de LGPD) |
+| `LLM_PROMPT_VERSION` | `v1` | Tag `gen_ai.prompt.version` (`curta-v1`, `media-v1`, `curta-v2`...) para A/B de prompts |
+| `LLM_GUARDRAILS_ENABLED` | `true` | Ativa `GuardrailsService.java` (bloqueio de *prompt injection* + mascaramento de CPF/e-mail/cartão) |
+| `LLM_FEEDBACK_ENABLED` | `true` | Exibe botões **👍 / 👎** abaixo das métricas (`POST /ollama/feedback`) |
+
+Exemplos de uso ao vivo:
+
+```bash
+# Modo LGPD estrito (zero texto de prompt/resposta nos traces)
+OLLAMA_CAPTURE_CONTENT=false docker compose up -d chat
+
+# Teste A/B de versão de prompt
+LLM_PROMPT_VERSION=v2 docker compose up -d chat
+
+# Desligar guardrails para comparação
+LLM_GUARDRAILS_ENABLED=false docker compose up -d chat
+```
+
+**Endpoints adicionais (`OllamaResource.java`):**
+- `GET /ollama/config` — expõe o estado dos 4 toggles para a barra de governança do `index.html`.
+- `POST /ollama/feedback` — registra 👍 (`1`) / 👎 (`-1`) como span `llm.feedback` e log `event=llm_feedback` ligado ao `trace_id`.
+
+**Alertas & Microsoft Teams (`alerts_run.sh`):**
+- Destino `teams_aiops_webhook` com template nativo **`prebuilt_msteams`**.
+- 4 alertas ativos: `aiops_alerta_guardrail_bloqueio`, `aiops_alerta_ttft_alto` (`> 15s`), `aiops_alerta_feedback_negativo` e `aiops_alerta_sla_sintetico`.
+
+```bash
+chmod +x alerts_run.sh
+./alerts_run.sh                                  # Cria destino placeholder + 4 alertas
+TEAMS_WEBHOOK_URL="https://..." ./alerts_run.sh  # Ativa envio real para o Microsoft Teams
+./alerts_run.sh --status                         # Lista destinos e alertas
+./alerts_run.sh --clean                          # Remove alertas e destino
+```
+
+**Dashboard (`dashboard_run.sh`):** **"AIOps Lab - Comparativo Baseline vs. Ollama"** com **3 abas e 17 painéis** (`Comparativo LLM & FinOps`, `Impacto na Infra (Antes x Depois)` e `Governanca & LGPD`, incluindo `Guardrails por Ação` e `Feedback de Qualidade`).
+
+### 4.8 Continuous Profiling *(backend ativo em `ollama` / `ollama-governanca`)*
+
+Objetivo: identificar quais funções do backend Quarkus consomem CPU ou ficam bloqueadas em I/O durante o processamento — incluindo chamadas ao Ollama local.
+
+Implementação atual (`ProfilingResource.java` + `Dockerfile.jvm` com `async-profiler 4.6`):
+
+- **Endpoints:** `POST /profiling/capture` (`ctimer` | `wall` | `alloc`), `GET /profiling/status` e `GET /profiling/flamegraph/{id}` (HTML interativo).
+- **Ingestão OTLP Profiles:** envio direto para `http://openobserve:5080/api/default/v1development/profiles` com patch `ensureLinkTableZero()` (2 bytes `0x22 0x00`) para compatibilidade `async-profiler 4.6` → `OpenObserve v1.3.0`.
+- **Restrição de kernel:** o host possui `kernel.perf_event_paranoid = 4` e o container roda como `USER 185`. Use **`-e ctimer`** para CPU real sem root e **`-e wall`** para enxergar esperas de I/O (essencial nas chamadas ao Ollama).
+- *(O painel visual de Profiling foi mantido fora do `index.html` para manter o foco no chat com Ollama.)*
 
 ---
 

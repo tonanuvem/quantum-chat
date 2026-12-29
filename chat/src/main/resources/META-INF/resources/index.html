@@ -72,6 +72,36 @@
         color: #607d8b;
         line-height: 1.4;
       }
+      .fb-row {
+        margin-top: 4px;
+        font-size: 0.72rem;
+        color: #78909c;
+      }
+      .fb-btn {
+        cursor: pointer;
+        border: 1px solid #cfd8dc;
+        background: #ffffff;
+        border-radius: 3px;
+        font-size: 0.72rem;
+        padding: 1px 6px;
+        margin-left: 4px;
+        color: #455a64;
+      }
+      .fb-btn:hover { background: #eceff1; }
+      .fb-btn.active { background: #c8e6c9; border-color: #43a047; }
+      .fb-btn.neg.active { background: #ffcdd2; border-color: #e53935; }
+      .gov-bar {
+        font-size: 0.76rem;
+        color: #546e7a;
+        margin-bottom: 6px;
+      }
+      .gov-pill {
+        display: inline-block;
+        background: #eceff1;
+        border-radius: 10px;
+        padding: 2px 8px;
+        margin-right: 6px;
+      }
     </style>
     <!-- OpenObserve Browser RUM (clientToken carregado dinamicamente de /rum-config.json) -->
     <script>
@@ -159,6 +189,10 @@
         </div>
       </div>
 
+      <div class="row" style="margin-bottom: 4px;">
+        <div class="col s12 gov-bar" id="gov-bar"></div>
+      </div>
+
       <div class="row" style="margin-bottom: 8px;">
         <div class="col s12" id="chat"></div>
       </div>
@@ -199,9 +233,57 @@
               if (event.keyCode == 13 || event.which == 13) sendMessage();
           });
 
+          loadConfig();
           loadModels();
           $("#name").focus();
       });
+
+      function loadConfig() {
+          fetch('/ollama/config')
+            .then(function(r) { return r.json(); })
+            .then(function(cfg) {
+                var $bar = $("#gov-bar").empty();
+                $("<span></span>").addClass("gov-pill").text(
+                    "LGPD conteúdo: " + (cfg.captureContent ? "visível" : "oculto")
+                ).appendTo($bar);
+                $("<span></span>").addClass("gov-pill").text(
+                    "Guardrails: " + (cfg.guardrailsEnabled ? "ativos" : "desligados")
+                ).appendTo($bar);
+                $("<span></span>").addClass("gov-pill").text(
+                    "Prompt: " + (cfg.promptVersion || "v1")
+                ).appendTo($bar);
+                $("<span></span>").addClass("gov-pill").text(
+                    "Feedback: " + (cfg.feedbackEnabled ? "ativo" : "desligado")
+                ).appendTo($bar);
+            })
+            .catch(function() {});
+      }
+
+      function sendFeedback(btn, ev, score) {
+          var $wrap = $(btn).closest(".fb-row");
+          $wrap.find(".fb-btn").prop("disabled", true);
+          $(btn).addClass("active");
+          fetch('/ollama/feedback', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                  traceId: ev.traceId || "unknown",
+                  model: ev.model,
+                  score: score,
+                  responseLength: ev.responseLength || "curta",
+                  promptVersion: ev.promptVersion || "v1",
+                  user: ev.user || "anonimo"
+              })
+          })
+            .then(function() {
+                $("<span></span>").css({"margin-left": "6px", "color": "#2e7d32"}).text(
+                    score > 0 ? "Obrigado!" : "Registrado!"
+                ).appendTo($wrap);
+            })
+            .catch(function() {
+                $wrap.find(".fb-btn").prop("disabled", false);
+            });
+      }
 
       function fmtBr(num, decimals) {
           return Number(num).toFixed(decimals).replace(".", ",");
@@ -277,15 +359,28 @@
               var tps = fmtBr(ev.tokPerSec, 1);
               var loadTxt = ev.loadMs >= 1000 ? fmtBr(ev.loadMs / 1000.0, 2) + " s" : ev.loadMs + " ms";
               var lenTxt = ev.responseLength === "media" ? "média" : "curta";
+              var grTxt = ev.guardrailAction === "redact_pii"
+                  ? " · Guardrail: PII mascarado"
+                  : "";
               var friendly =
                   "Modelo: " + ev.model +
-                  " · Resposta: " + lenTxt +
+                  " · Prompt: " + (ev.promptVersion || lenTxt) +
                   " · 1º token (TTFT): " + ttftSec + " s" +
                   " · Tempo total: " + totalSec + " s" +
                   " · Carregamento em RAM: " + loadTxt +
                   " · Tokens: " + ev.inputTokens + " entrada / " + ev.outputTokens + " saída" +
-                  " · Velocidade: " + tps + " tokens/s";
-              $("<div></div>").addClass("msg-metrics").text(friendly).appendTo($target);
+                  " · Velocidade: " + tps + " tokens/s" +
+                  grTxt;
+              var $m = $("<div></div>").addClass("msg-metrics").text(friendly);
+              if (ev.feedbackEnabled) {
+                  var $fb = $("<div></div>").addClass("fb-row").text("Avaliar resposta:");
+                  $("<button type='button' class='fb-btn' title='Resposta útil'>👍</button>")
+                      .click(function() { sendFeedback(this, ev, 1); }).appendTo($fb);
+                  $("<button type='button' class='fb-btn neg' title='Resposta precisa melhorar'>👎</button>")
+                      .click(function() { sendFeedback(this, ev, -1); }).appendTo($fb);
+                  $fb.appendTo($m);
+              }
+              $m.appendTo($target);
           }
           scrollToBottom();
       }

@@ -403,6 +403,27 @@ tab_gov = {
                 fld('Custo USD', 'custo_usd', 'gen_ai_usage_cost')
             ],
             unit='default', decimals=2.0, stream_type='traces', dynamic_cols=True
+        ),
+        sql_panel(
+            'gov_bar_guardrails', 6, 'bar',
+            'Guardrails por Acao (Seguranca & PII)',
+            'Eventos permitidos (allow), PII mascarado (redact_pii) e bloqueios (block_injection).',
+            \"SELECT COALESCE(llm_guardrail_action, 'allow') AS acao, COUNT(*) AS total FROM llm_observability WHERE llm_event IN ('llm_generate', 'llm_guardrail') GROUP BY llm_guardrail_action ORDER BY total DESC\",
+            'llm_observability', 0, 27, 24, 9,
+            x_fields=[fld('Acao', 'acao', 'llm_guardrail_action')],
+            y_fields=[fld('Total', 'total', 'llm_guardrail_action')],
+            unit='default', decimals=0.0, stream_type='logs'
+        ),
+        sql_panel(
+            'gov_bar_feedback', 7, 'bar',
+            'Feedback de Qualidade (Positivo vs. Negativo)',
+            'Avaliacoes explicitas dos usuarios (thumbs up = 1, thumbs down = -1) por modelo.',
+            \"SELECT llm_model AS modelo, CASE WHEN llm_feedback_score > 0 THEN 'positivo' ELSE 'negativo' END AS avaliacao, COUNT(*) AS total FROM llm_observability WHERE llm_event = 'llm_feedback' GROUP BY llm_model, avaliacao ORDER BY total DESC\",
+            'llm_observability', 24, 27, 24, 9,
+            x_fields=[fld('Modelo', 'modelo', 'llm_model')],
+            y_fields=[fld('Total', 'total', 'llm_feedback_score')],
+            breakdown_fields=[fld('Avaliacao', 'avaliacao', 'llm_feedback_score')],
+            unit='default', decimals=0.0, stream_type='logs'
         )
     ]
 }

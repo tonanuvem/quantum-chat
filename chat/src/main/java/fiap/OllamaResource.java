@@ -40,6 +40,91 @@ public class OllamaResource {
     Tracer tracer;
 
     @GET
+    @Path("/config")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Map<String, Object> getConfig() {
+        Map<String, Object> cfg = new LinkedHashMap<>();
+        cfg.put("defaultModel", StartWebSocket.DEFAULT_MODEL);
+        cfg.put("captureContent", StartWebSocket.CAPTURE_CONTENT);
+        cfg.put("promptVersion", StartWebSocket.PROMPT_VERSION);
+        cfg.put("guardrailsEnabled", StartWebSocket.GUARDRAILS_ENABLED);
+        cfg.put("feedbackEnabled", StartWebSocket.FEEDBACK_ENABLED);
+        return cfg;
+    }
+
+    /**
+     * Registra feedback explicito de qualidade do usuario (thumbs up/down)
+     * correlacionado ao trace_id/modelo/versao de prompt no OpenObserve.
+     */
+    @POST
+    @Path("/feedback")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response submitFeedback(Map<String, Object> body) {
+        if (!StartWebSocket.FEEDBACK_ENABLED) {
+            return Response.status(Response.Status.FORBIDDEN)
+                    .entity(Map.of("status", "disabled", "message", "Feedback desabilitado via LLM_FEEDBACK_ENABLED=false"))
+                    .build();
+        }
+        if (body == null) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "Corpo JSON obrigatorio"))
+                    .build();
+        }
+
+        int score = 0;
+        if (body.get("score") instanceof Number n) {
+            score = n.intValue() >= 0 ? 1 : -1;
+        }
+        if (score == 0) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "Campo score deve ser 1 (positivo) ou -1 (negativo)"))
+                    .build();
+        }
+
+        String model = strOrDefault(body.get("model"), StartWebSocket.DEFAULT_MODEL);
+        String traceId = strOrDefault(body.get("traceId"), "unknown");
+        String promptVersion = strOrDefault(body.get("promptVersion"), StartWebSocket.PROMPT_VERSION);
+        String responseLength = strOrDefault(body.get("responseLength"), "curta");
+        String user = strOrDefault(body.get("user"), "anonimo");
+        String comment = strOrDefault(body.get("comment"), "");
+
+        Span span = tracer.spanBuilder("llm.feedback")
+                .setSpanKind(SpanKind.INTERNAL)
+                .setAttribute("gen_ai.system", "ollama")
+                .setAttribute("gen_ai.request.model", model)
+                .setAttribute("gen_ai.prompt.version", promptVersion)
+                .setAttribute("llm.response_length", responseLength)
+                .setAttribute("llm.feedback.score", score)
+                .setAttribute("llm.feedback.trace_id", traceId)
+                .setAttribute("user.id", user)
+                .startSpan();
+
+        try (Scope ignored = span.makeCurrent()) {
+            LOG.infof(
+                    "event=llm_feedback model=%s status=ok score=%d prompt_version=%s response_length=%s target_trace_id=%s user=%s comment=\"%s\"",
+                    model, score, promptVersion, responseLength, traceId, user,
+                    comment.replace("\"", "'"));
+        } finally {
+            span.end();
+        }
+
+        return Response.ok(Map.of(
+                "status", "recorded",
+                "score", score,
+                "model", model,
+                "traceId", traceId,
+                "promptVersion", promptVersion)).build();
+    }
+
+    private String strOrDefault(Object v, String fallback) {
+        if (v instanceof String s && !s.isBlank()) {
+            return s.trim();
+        }
+        return fallback;
+    }
+
+    @GET
     @Path("/models")
     @Produces(MediaType.APPLICATION_JSON)
     public Map<String, Object> listModels() {

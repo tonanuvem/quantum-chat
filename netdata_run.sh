@@ -121,7 +121,8 @@ if [ -n "$IP" ]; then
     echo "Porta    : $PORT"
     echo
     echo "Acessar Netdata:"
-    echo "http://$IP:$PORT"
+    echo
+    echo "\t http://$IP:$PORT"
     echo "=================================================="
 else
     echo "Netdata iniciado, mas nao foi possivel obter o IP publico."

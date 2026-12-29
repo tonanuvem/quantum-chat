@@ -22,13 +22,27 @@ echo "Data     : $(date '+%d/%m/%Y %H:%M:%S')"
 echo "Sistema  : $(lsb_release -ds 2>/dev/null || grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '"')"
 echo
 
+
 # --------------------------------------------------
 echo -e "${BLUE}[1] UTILIZACAO DE CPU${NC}"
-echo "Comando: top -bn1 | head -n 5"
-echo "Exibe o consumo de CPU, processos e carga do sistema."
+echo "Comando: top -bn1 | awk"
+echo "Apresenta o percentual de CPU utilizado, distribuido por categoria."
 echo
 
-top -bn1 | head -n 5
+LC_ALL=C top -bn1 | awk -F'[, ]+' '
+/^%Cpu/ {
+    uso = 100 - $8
+    printf "  Utilizacao total : %5.1f%%\n", uso
+    printf "  Usuario          : %5.1f%%\n", $2
+    printf "  Sistema           : %5.1f%%\n", $4
+    printf "  Ocioso            : %5.1f%%\n", $8
+    printf "  I/O Wait          : %5.1f%%\n", $10
+}
+/load average:/ {
+    sub(/^.*load average: */, "")
+    printf "\n  Carga do sistema  : %s\n", $0
+}
+'
 echo
 
 # --------------------------------------------------

@@ -121,8 +121,9 @@ quantum-chat/
 ├── chat/                         # Aplicação Java + Quarkus (REST + WebSocket + index.html)
 │
 ├── ollama_run.sh                 # Sobe stack + ollama, baixa 3 modelos e rebuilda o chat
-├── dashboard_run.sh              # Provisiona o dashboard comparativo (3 abas, 17 painéis)
+├── dashboard_run.sh              # Provisiona o dashboard comparativo (3 abas, 18 painéis)
 ├── alerts_run.sh                 # Configura alertas AIOps/LLM e webhook Microsoft Teams
+├── ci_cd_local.sh                # CI/CD local simplificado para v1 (main), v2 (ollama) e v3 (ollama-governanca)
 │
 ├── sonda_sintetica.sh            # Checks nativos Synthetics (HTTP/TCP) + POST /apichat didático
 ├── pipeline_run.sh               # Pipelines VRL de AIOps (redução de ruído e enriquecimento)
@@ -347,23 +348,43 @@ LLM_PROMPT_VERSION=v2 docker compose up -d chat
 LLM_GUARDRAILS_ENABLED=false docker compose up -d chat
 ```
 
-**Endpoints adicionais (`OllamaResource.java`):**
-- `GET /ollama/config` — expõe o estado dos 4 toggles para a barra de governança do `index.html`.
+**Endpoints adicionais (`OllamaResource.java` + `GovernanceConfig.java`):**
+- `GET /ollama/config` — expõe o estado dos 4 toggles e sua origem (`env` vs. `runtime`) para a barra de governança do `index.html`.
+- `PUT /ollama/config` — altera os toggles em **tempo real pelo Modal** (sem reiniciar container, opcionalmente protegido por `LLM_CONFIG_API_KEY` via header `X-Config-Api-Key`), gravando auditoria no OpenObserve (`llm.config_change` + `event=llm_config_change` com `before/after`, `changed_by` e `reason`).
 - `POST /ollama/feedback` — registra 👍 (`1`) / 👎 (`-1`) como span `llm.feedback` e log `event=llm_feedback` ligado ao `trace_id`.
 
 **Alertas & Microsoft Teams (`alerts_run.sh`):**
 - Destino `teams_aiops_webhook` com template nativo **`prebuilt_msteams`**.
-- 4 alertas ativos: `aiops_alerta_guardrail_bloqueio`, `aiops_alerta_ttft_alto` (`> 15s`), `aiops_alerta_feedback_negativo` e `aiops_alerta_sla_sintetico`.
+- 5 alertas ativos: `aiops_alerta_guardrail_bloqueio`, `aiops_alerta_ttft_alto` (`> 15s`), `aiops_alerta_feedback_negativo`, `aiops_alerta_sla_sintetico` e `aiops_alerta_governanca_risco` (guardrails desligados em runtime).
 
 ```bash
 chmod +x alerts_run.sh
-./alerts_run.sh                                  # Cria destino placeholder + 4 alertas
+./alerts_run.sh                                  # Cria destino placeholder + 5 alertas
 TEAMS_WEBHOOK_URL="https://..." ./alerts_run.sh  # Ativa envio real para o Microsoft Teams
 ./alerts_run.sh --status                         # Lista destinos e alertas
 ./alerts_run.sh --clean                          # Remove alertas e destino
 ```
 
-**Dashboard (`dashboard_run.sh`):** **"AIOps Lab - Comparativo Baseline vs. Ollama"** com **3 abas e 17 painéis** (`Comparativo LLM & FinOps`, `Impacto na Infra (Antes x Depois)` e `Governanca & LGPD`, incluindo `Guardrails por Ação` e `Feedback de Qualidade`).
+**Dashboard (`dashboard_run.sh`):** **"AIOps Lab - Comparativo Baseline vs. Ollama"** com **3 abas e 18 painéis** (`Comparativo LLM & FinOps`, `Impacto na Infra (Antes x Depois)` e `Governanca & LGPD`, incluindo `Guardrails por Ação`, `Feedback de Qualidade` e `Auditoria de Mudanças`).
+
+### 4.8 CI/CD Local — Versões `v1`, `v2` e `v3` (`ci_cd_local.sh`)
+
+Fluxo simplificado e 100% local para alternar entre as versões didáticas da aula (preservando sempre `./data/` e `./ollama-data/`):
+
+| Versão | Branch | Conteúdo |
+|---|---|---|
+| **`v1`** | `main` | Base OpenObserve + OTel Collector + Quarkus Chat + RUM + Synthetics + Pipelines VRL |
+| **`v2`** | `ollama` | + Ollama (3 modelos), Warmup, GenAI OTel, `llm_observability`, Profiling backend e Dashboard |
+| **`v3`** | `ollama-governanca` | + Modal de Governança em Runtime + Auditoria, Guardrails, Feedback 👍/👎, Testes JUnit e Alertas Teams |
+
+```bash
+chmod +x ci_cd_local.sh
+./ci_cd_local.sh --status    # Branch/versão ativa, containers e tags de imagem
+./ci_cd_local.sh --ci-only   # Roda apenas CI (bash -n, compose, higiene Git, secret scan, JUnit)
+./ci_cd_local.sh v1          # CI + CD local da branch main (imagem quantum-chat:v1)
+./ci_cd_local.sh v2          # CI + CD local da branch ollama (imagem quantum-chat:v2)
+./ci_cd_local.sh v3          # CI + CD local da branch ollama-governanca (imagem quantum-chat:v3)
+```
 
 ### 4.8 Continuous Profiling *(backend ativo em `ollama` / `ollama-governanca`)*
 

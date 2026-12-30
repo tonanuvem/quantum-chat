@@ -32,6 +32,7 @@ ALERT_NAMES=(
     "aiops_alerta_ttft_alto"
     "aiops_alerta_feedback_negativo"
     "aiops_alerta_sla_sintetico"
+    "aiops_alerta_governanca_risco"
 )
 
 # ==========================================
@@ -198,6 +199,14 @@ apply_all() {
         "synthetics_reais" \
         "SRE/Synthetics: falha ou violacao de limite de latencia em check sintetico real." \
         "SELECT COUNT(*) AS total FROM synthetics_reais WHERE sla_violado = true OR status = 'failed'" \
+        "1"
+
+    # 5. Mudanca de risco na governanca em runtime (guardrails desligados)
+    upsert_alert \
+        "aiops_alerta_governanca_risco" \
+        "llm_observability" \
+        "Governanca/Seguranca: alerta quando guardrails sao desligados em runtime via modal." \
+        "SELECT COUNT(*) AS total FROM llm_observability WHERE llm_event = 'llm_config_change' AND llm_guardrails_enabled = 'false'" \
         "1"
 
     echo

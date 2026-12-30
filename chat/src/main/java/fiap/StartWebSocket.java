@@ -1,6 +1,8 @@
 package fiap;
 
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -50,15 +52,6 @@ public class StartWebSocket {
             .getOrDefault("OLLAMA_MODEL", "gemma2:2b");
     private static final int TIMEOUT_SECS = parsePositiveInt(
             System.getenv().get("OLLAMA_TIMEOUT_SECS"), 180);
-    // Feature toggles via variaveis de ambiente (demonstracao de LGPD, guardrails, A/B e feedback)
-    static final boolean CAPTURE_CONTENT = Boolean.parseBoolean(
-            System.getenv().getOrDefault("OLLAMA_CAPTURE_CONTENT", "true"));
-    static final String PROMPT_VERSION = System.getenv()
-            .getOrDefault("LLM_PROMPT_VERSION", "v1").trim();
-    static final boolean GUARDRAILS_ENABLED = Boolean.parseBoolean(
-            System.getenv().getOrDefault("LLM_GUARDRAILS_ENABLED", "true"));
-    static final boolean FEEDBACK_ENABLED = Boolean.parseBoolean(
-            System.getenv().getOrDefault("LLM_FEEDBACK_ENABLED", "true"));
     private static final int MAX_CONTENT_CHARS = 4000;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -82,6 +75,9 @@ public class StartWebSocket {
     @Inject
     Tracer tracer;
 
+    @Inject
+    GovernanceConfig governanceConfig;
+
     Map<String, Session> sessions = new ConcurrentHashMap<>();
     Map<String, String> conversations = new ConcurrentHashMap<>();
 
@@ -97,23 +93,42 @@ public class StartWebSocket {
         }
     }
 
+    private String decodeUsername(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "anonimo";
+        }
+        try {
+            return URLDecoder.decode(raw, StandardCharsets.UTF_8).trim();
+        } catch (Exception e) {
+            return raw;
+        }
+    }
+
     @OnOpen
-    public void onOpen(Session session, @PathParam("username") String username) {
-        sessions.put(username, session);
-        conversations.put(username, username + "-" + session.getId());
+    public void onOpen(Session session, @PathParam("username") String rawUsername) {
+        String username = decodeUsername(rawUsername);
+        sessions.put(session.getId(), session);
+        conversations.put(session.getId(), username + "-" + session.getId());
+        LOG.infof("WebSocket conectado: user=%s session=%s", username, session.getId());
         broadcastJson(Map.of("type", "system", "text", "Usuário '" + username + "' entrou"));
     }
 
     @OnClose
-    public void onClose(Session session, @PathParam("username") String username) {
-        sessions.remove(username);
-        conversations.remove(username);
+    public void onClose(Session session, @PathParam("username") String rawUsername) {
+        String username = decodeUsername(rawUsername);
+        sessions.remove(session.getId());
+        conversations.remove(session.getId());
+        LOG.infof("WebSocket desconectado: user=%s session=%s", username, session.getId());
         broadcastJson(Map.of("type", "system", "text", "Usuário '" + username + "' saiu"));
     }
 
     @OnError
-    public void onError(Session session, @PathParam("username") String username, Throwable throwable) {
-        sessions.remove(username);
+    public void onError(Session session, @PathParam("username") String rawUsername, Throwable throwable) {
+        String username = decodeUsername(rawUsername);
+        if (session != null) {
+            sessions.remove(session.getId());
+            conversations.remove(session.getId());
+        }
         String msg = "Usuário :" + username + ": saiu com erro: " + throwable;
 
         // Registra o erro como span OTel (span_status = 'ERROR') para aparecer no dashboard de Traces
@@ -133,7 +148,9 @@ public class StartWebSocket {
     }
 
     @OnMessage
-    public void onMessage(String rawMessage, @PathParam("username") String username) {
+    public void onMessage(Session session, String rawMessage, @PathParam("username") String rawUsername) {
+        String username = decodeUsername(rawUsername);
+        String convKey = session != null ? session.getId() : username;
         String prompt = rawMessage;
         String model = DEFAULT_MODEL;
         String responseLength = "curta";
@@ -182,7 +199,7 @@ public class StartWebSocket {
                 "model", model,
                 "responseLength", responseLength));
 
-        chamarOllamaStreaming(msgId, username, conversations.getOrDefault(username, username), prompt, model, responseLength);
+        chamarOllamaStreaming(msgId, username, conversations.getOrDefault(convKey, username + "-" + convKey), prompt, model, responseLength);
     }
 
     public void broadcast(String message) {
@@ -229,11 +246,36 @@ public class StartWebSocket {
         final StringBuilder assistantBuf = new StringBuilder();
         final String[] doneReason = new String[] { "stop" };
 
+        final GovernanceConfig.Snapshot cfg = governanceConfig.snapshot();
+        final boolean captureContent = cfg.captureContent();
+        final boolean guardrailsEnabled = cfg.guardrailsEnabled();
+        final boolean feedbackEnabled = cfg.feedbackEnabled();
+
         final boolean isReasoning = model.toLowerCase().contains("deepseek-r1");
         final String systemPrompt;
         final int numPredict;
         final double temperature;
-        if ("media".equals(responseLength)) {
+        if ("v2".equals(cfg.promptVersion())) {
+            if ("media".equals(responseLength)) {
+                systemPrompt = "Responda em português do Brasil usando: 1) definição direta em 1 frase; 2) exemplo prático em 2 frases; 3) benefício principal em 1 frase.";
+                numPredict = isReasoning ? 640 : 280;
+                temperature = 0.3;
+            } else {
+                systemPrompt = "Responda em português do Brasil em exatamente 1 frase objetiva com no máximo 25 palavras.";
+                numPredict = isReasoning ? 300 : 80;
+                temperature = 0.2;
+            }
+        } else if ("v3".equals(cfg.promptVersion())) {
+            if ("media".equals(responseLength)) {
+                systemPrompt = "Atue como especialista em SRE e AIOps. Responda em português do Brasil de forma didática, conectando o tema com observabilidade e impacto de negócio (4 a 5 frases).";
+                numPredict = isReasoning ? 680 : 280;
+                temperature = 0.35;
+            } else {
+                systemPrompt = "Atue como especialista em SRE e AIOps. Responda em português do Brasil em até 2 frases diretas, destacando o valor prático.";
+                numPredict = isReasoning ? 320 : 100;
+                temperature = 0.25;
+            }
+        } else if ("media".equals(responseLength)) {
             systemPrompt = "Responda em português do Brasil em 1 parágrafo claro e didático (4 a 6 frases), incluindo 1 exemplo prático.";
             numPredict = isReasoning ? 640 : 260;
             temperature = 0.4;
@@ -243,8 +285,8 @@ public class StartWebSocket {
             temperature = 0.3;
         }
 
-        final String promptVersionTag = responseLength + "-" + PROMPT_VERSION;
-        final GuardrailsService.Result gr = GuardrailsService.checkInput(prompt, GUARDRAILS_ENABLED);
+        final String promptVersionTag = responseLength + "-" + cfg.promptVersion();
+        final GuardrailsService.Result gr = GuardrailsService.checkInput(prompt, guardrailsEnabled);
         final String effectivePrompt = gr.sanitizedText();
         final String guardrailAction = gr.action().name().toLowerCase();
         final String guardrailReason = gr.reason();
@@ -264,7 +306,7 @@ public class StartWebSocket {
                 .setAttribute("gen_ai.request.max_tokens", numPredict)
                 .setAttribute("gen_ai.prompt.version", promptVersionTag)
                 .setAttribute("llm.response_length", responseLength)
-                .setAttribute("guardrail.enabled", GUARDRAILS_ENABLED)
+                .setAttribute("guardrail.enabled", guardrailsEnabled)
                 .setAttribute("guardrail.triggered", gr.triggered())
                 .setAttribute("guardrail.action", guardrailAction)
                 .setAttribute("guardrail.reason", guardrailReason)
@@ -273,7 +315,7 @@ public class StartWebSocket {
 
         final String traceId = span.getSpanContext().getTraceId();
 
-        if (CAPTURE_CONTENT) {
+        if (captureContent) {
             try {
                 String inputMessagesJson = MAPPER.writeValueAsString(java.util.List.of(
                         Map.of("role", "system", "parts", java.util.List.of(
@@ -444,9 +486,9 @@ public class StartWebSocket {
                         span.setAttribute("llm.thinking_chars", thinkingChars.get());
                         span.setAttribute("llm.response_chars", assistantBuf.length());
 
-                        if (CAPTURE_CONTENT) {
+                        if (captureContent) {
                             try {
-                                String safeOutput = GuardrailsService.sanitizeOutput(assistantBuf.toString(), GUARDRAILS_ENABLED);
+                                String safeOutput = GuardrailsService.sanitizeOutput(assistantBuf.toString(), guardrailsEnabled);
                                 String outputMessagesJson = MAPPER.writeValueAsString(java.util.List.of(
                                         Map.of("role", "assistant",
                                                 "finish_reason", doneReason[0],
@@ -476,7 +518,7 @@ public class StartWebSocket {
                         metrics.put("promptVersion", promptVersionTag);
                         metrics.put("guardrailAction", guardrailAction);
                         metrics.put("guardrailReason", guardrailReason);
-                        metrics.put("feedbackEnabled", FEEDBACK_ENABLED);
+                        metrics.put("feedbackEnabled", feedbackEnabled);
                         metrics.put("user", username);
                         metrics.put("ttftMs", Math.max(0, ttftMs.get()));
                         metrics.put("totalMs", Math.round(totalMs));

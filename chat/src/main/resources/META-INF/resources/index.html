@@ -2,14 +2,35 @@
 <html>
   <head>
     <meta http-equiv="content-type" content="text/html; charset=UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>FIAP Quarkus Chat!</title>
     <!--Import Google Icon Font-->
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
     <!-- Compiled and minified CSS -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/css/materialize.min.css">
-    <!-- Compiled and minified JavaScript -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/js/materialize.min.js"></script>
     <style>
+      nav .brand-logo {
+        font-size: 1.35rem;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 92%;
+      }
+      @media (max-width: 600px) {
+        nav .brand-logo {
+          font-size: 1.0rem;
+          left: 12px;
+          transform: none;
+        }
+        #chat {
+          min-height: 240px;
+          max-height: 45vh;
+        }
+        .mobile-full-btn {
+          width: 100%;
+          margin-bottom: 6px;
+        }
+      }
       #chat {
         overflow-y: auto;
         min-height: 320px;
@@ -94,14 +115,48 @@
         font-size: 0.76rem;
         color: #546e7a;
         margin-bottom: 6px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
       }
       .gov-pill {
         display: inline-block;
         background: #eceff1;
         border-radius: 10px;
-        padding: 2px 8px;
-        margin-right: 6px;
+        padding: 2px 9px;
+        cursor: pointer;
+        border: 1px solid #cfd8dc;
       }
+      .gov-pill:hover { background: #e0f2f1; }
+      .gov-pill.warn { background: #fff3e0; border-color: #fb8c00; color: #e65100; }
+      .gov-modal-backdrop {
+        display: none;
+        position: fixed;
+        inset: 0;
+        background: rgba(0,0,0,0.45);
+        z-index: 9999;
+        align-items: center;
+        justify-content: center;
+        padding: 12px;
+      }
+      .gov-modal-backdrop.open { display: flex; }
+      .gov-modal {
+        background: #fff;
+        border-radius: 8px;
+        width: 100%;
+        max-width: 460px;
+        padding: 18px 20px;
+        box-shadow: 0 8px 28px rgba(0,0,0,0.25);
+        max-height: 90vh;
+        overflow-y: auto;
+      }
+      .gov-modal h6 { margin: 0 0 10px 0; font-weight: 600; }
+      .gov-modal .gov-field { margin: 10px 0; }
+      .gov-modal label.cb-row { display: flex; align-items: center; gap: 8px; color: #263238; font-size: 0.92rem; cursor: pointer; }
+      .gov-modal input[type="checkbox"] { position: static; opacity: 1; pointer-events: auto; width: 18px; height: 18px; }
+      .gov-modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+      .gov-warn-box { font-size: 0.8rem; background: #fff8e1; border-left: 3px solid #ffa000; padding: 6px 10px; margin-top: 8px; color: #5d4037; }
     </style>
     <!-- OpenObserve Browser RUM (clientToken carregado dinamicamente de /rum-config.json) -->
     <script>
@@ -153,15 +208,16 @@
       <br>
       <div class="row" style="margin-bottom: 8px;">
         <div class="col s12 m6">
-          <input id="name" placeholder="defina seu nome" type="text">
+          <input id="name" placeholder="defina seu nome" type="text" autocomplete="off" autocapitalize="none" autocorrect="off">
         </div>
         <div class="col s12 m3">
-          <button id="connect" class="btn btn-primary" type="button">
+          <button id="connect" class="btn btn-primary mobile-full-btn" type="button">
             Conectar<i class="material-icons right">cloud</i>
           </button>
         </div>
         <div class="col s12 m3" style="padding-top: 8px;">
-          <span id="ollama-status" class="new badge grey" data-badge-caption="">Ollama: verificando...</span>
+          <span id="conn-status" class="new badge grey" data-badge-caption="" style="margin-left: 0; margin-right: 4px; float: none; display: inline-block;">Desconectado</span>
+          <span id="ollama-status" class="new badge grey" data-badge-caption="" style="margin-left: 0; float: none; display: inline-block;">Ollama: verificando...</span>
         </div>
       </div>
 
@@ -193,6 +249,58 @@
         <div class="col s12 gov-bar" id="gov-bar"></div>
       </div>
 
+      <!-- Modal de Governança Dinâmica (Runtime Feature Toggles + Auditoria) -->
+      <div id="gov-modal-backdrop" class="gov-modal-backdrop">
+        <div class="gov-modal" role="dialog" aria-modal="true" aria-labelledby="gov-modal-title">
+          <h6 id="gov-modal-title">Configurações de Governança (Runtime)</h6>
+          <div id="gov-modal-source" style="font-size: 0.75rem; color: #78909c; margin-bottom: 8px;"></div>
+
+          <div class="gov-field">
+            <label class="cb-row">
+              <input type="checkbox" id="cfg-capture-content">
+              <span><strong>LGPD conteúdo visível</strong> (grava prompts/respostas nos traces)</span>
+            </label>
+          </div>
+
+          <div class="gov-field">
+            <label class="cb-row">
+              <input type="checkbox" id="cfg-guardrails">
+              <span><strong>Guardrails ativos</strong> (bloqueia injection e mascara PII)</span>
+            </label>
+          </div>
+
+          <div class="gov-field">
+            <label class="cb-row">
+              <input type="checkbox" id="cfg-feedback">
+              <span><strong>Feedback ativo</strong> (exibe botões 👍 / 👎)</span>
+            </label>
+          </div>
+
+          <div class="gov-field">
+            <label for="cfg-prompt-version">Versão do Prompt (A/B)</label>
+            <select id="cfg-prompt-version" class="browser-default">
+              <option value="v1">v1 — Padrão didático</option>
+              <option value="v2">v2 — Estruturado / conciso</option>
+              <option value="v3">v3 — Especialista SRE & AIOps</option>
+            </select>
+          </div>
+
+          <div class="gov-field">
+            <label for="cfg-reason">Motivo da mudança (auditoria no OpenObserve)</label>
+            <input id="cfg-reason" type="text" placeholder="Ex.: demo LGPD em aula / teste A/B v2">
+          </div>
+
+          <div id="cfg-risk-warning" class="gov-warn-box" style="display: none;"></div>
+          <div id="cfg-save-msg" style="font-size: 0.8rem; margin-top: 6px;"></div>
+
+          <div class="gov-modal-actions">
+            <button type="button" id="cfg-reset" class="btn-flat grey-text text-darken-2">Restaurar defaults</button>
+            <button type="button" id="cfg-cancel" class="btn-flat">Cancelar</button>
+            <button type="button" id="cfg-save" class="btn deep-purple darken-1">Salvar e auditar</button>
+          </div>
+        </div>
+      </div>
+
       <div class="row" style="margin-bottom: 8px;">
         <div class="col s12" id="chat"></div>
       </div>
@@ -202,7 +310,7 @@
           <input id="msg" placeholder="digite sua mensagem para o Ollama" type="text">
         </div>
         <div class="col s12 m3">
-          <button class="btn btn-primary" id="send" type="button" disabled="disabled">
+          <button class="btn btn-primary mobile-full-btn" id="send" type="button" disabled="disabled">
             Enviar<i class="material-icons right">send</i>
           </button>
         </div>
@@ -210,52 +318,151 @@
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/js/materialize.min.js"></script>
     <script type="text/javascript">
       var connected = false;
-      var socket;
+      var connecting = false;
+      var socket = null;
       var warmedModel = "";
       var warmingUp = false;
+      var warmupAbort = null;
 
       $(document).ready(function() {
-          $("#connect").click(connect);
-          $("#send").click(sendMessage);
-          $("#refresh-models").click(loadModels);
-          $("#model").change(function() {
+          $("#connect").on("click", connect);
+          $("#send").on("click", sendMessage);
+          $("#refresh-models").on("click", loadModels);
+          $("#model").on("change", function() {
               var selected = $(this).val();
               if (selected) warmupModel(selected);
           });
 
-          $("#name").keypress(function(event) {
-              if (event.keyCode == 13 || event.which == 13) connect();
+          $("#name").on("keydown", function(event) {
+              if (event.key === "Enter" || event.keyCode === 13) {
+                  event.preventDefault();
+                  connect();
+              }
           });
 
-          $("#msg").keypress(function(event) {
-              if (event.keyCode == 13 || event.which == 13) sendMessage();
+          $("#msg").on("keydown", function(event) {
+              if (event.key === "Enter" || event.keyCode === 13) {
+                  event.preventDefault();
+                  sendMessage();
+              }
           });
 
           loadConfig();
           loadModels();
-          $("#name").focus();
+          $("#cfg-cancel").on("click", closeGovModal);
+          $("#gov-modal-backdrop").on("click", function(e) {
+              if (e.target === this) closeGovModal();
+          });
+          $("#cfg-save").on("click", function() { saveGovConfig(false); });
+          $("#cfg-reset").on("click", function() { saveGovConfig(true); });
+          $("#cfg-capture-content, #cfg-guardrails").on("change", updateRiskWarning);
       });
+
+      var currentGovCfg = null;
+
+      function renderGovBar(cfg) {
+          currentGovCfg = cfg;
+          var $bar = $("#gov-bar").empty();
+          $("<span></span>")
+              .addClass("gov-pill" + (cfg.captureContent ? " warn" : ""))
+              .text("LGPD conteúdo: " + (cfg.captureContent ? "visível" : "oculto"))
+              .on("click", openGovModal).appendTo($bar);
+          $("<span></span>")
+              .addClass("gov-pill" + (!cfg.guardrailsEnabled ? " warn" : ""))
+              .text("Guardrails: " + (cfg.guardrailsEnabled ? "ativos" : "desligados"))
+              .on("click", openGovModal).appendTo($bar);
+          $("<span></span>")
+              .addClass("gov-pill")
+              .text("Prompt: " + (cfg.promptVersion || "v1"))
+              .on("click", openGovModal).appendTo($bar);
+          $("<span></span>")
+              .addClass("gov-pill")
+              .text("Feedback: " + (cfg.feedbackEnabled ? "ativo" : "desligado"))
+              .on("click", openGovModal).appendTo($bar);
+          $("<button type='button' class='gov-pill' title='Alterar governança em runtime'>⚙ Configurar</button>")
+              .on("click", openGovModal).appendTo($bar);
+      }
+
+      function updateRiskWarning() {
+          var warnings = [];
+          if ($("#cfg-capture-content").is(":checked")) {
+              warnings.push("Prompts/respostas ficarão gravados nos traces (atenção LGPD).");
+          }
+          if (!$("#cfg-guardrails").is(":checked")) {
+              warnings.push("Guardrails desligados: sem bloqueio de injection nem máscara de PII.");
+          }
+          if (warnings.length) {
+              $("#cfg-risk-warning").text("Atenção: " + warnings.join(" ")).show();
+          } else {
+              $("#cfg-risk-warning").hide();
+          }
+      }
+
+      function openGovModal() {
+          var cfg = currentGovCfg || {};
+          $("#cfg-capture-content").prop("checked", !!cfg.captureContent);
+          $("#cfg-guardrails").prop("checked", !!cfg.guardrailsEnabled);
+          $("#cfg-feedback").prop("checked", !!cfg.feedbackEnabled);
+          $("#cfg-prompt-version").val(cfg.promptVersion || "v1");
+          $("#cfg-reason").val("");
+          $("#cfg-save-msg").text("");
+          $("#cfg-modal-source").text(
+              "Origem: " + (cfg.source || "env") +
+              (cfg.lastChangedBy ? " · Última mudança por: " + cfg.lastChangedBy : "") +
+              (cfg.lastReason ? " (" + cfg.lastReason + ")" : "")
+          );
+          updateRiskWarning();
+          $("#gov-modal-backdrop").addClass("open");
+      }
+
+      function closeGovModal() {
+          $("#gov-modal-backdrop").removeClass("open");
+      }
+
+      function saveGovConfig(resetToDefaults) {
+          var user = ($("#name").val() || "").trim() || "frontend";
+          var reason = ($("#cfg-reason").val() || "").trim() || (resetToDefaults ? "reset pelo modal" : "ajuste pelo modal");
+          var body = resetToDefaults
+              ? { resetToDefaults: true, changedBy: user, reason: reason }
+              : {
+                  captureContent: $("#cfg-capture-content").is(":checked"),
+                  guardrailsEnabled: $("#cfg-guardrails").is(":checked"),
+                  feedbackEnabled: $("#cfg-feedback").is(":checked"),
+                  promptVersion: $("#cfg-prompt-version").val() || "v1",
+                  changedBy: user,
+                  reason: reason
+              };
+          $("#cfg-save").prop("disabled", true);
+          $("#cfg-save-msg").css("color", "#546e7a").text("Salvando e registrando auditoria...");
+          fetch('/ollama/config', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body)
+          })
+            .then(function(r) { return r.json().then(function(d) { return { ok: r.ok, data: d }; }); })
+            .then(function(res) {
+                $("#cfg-save").prop("disabled", false);
+                if (!res.ok) {
+                    $("#cfg-save-msg").css("color", "#c62828").text(res.data && res.data.error ? res.data.error : "Erro ao salvar");
+                    return;
+                }
+                renderGovBar(res.data);
+                $("#cfg-save-msg").css("color", "#2e7d32").text("Salvo e auditado no OpenObserve!");
+                setTimeout(closeGovModal, 700);
+            })
+            .catch(function() {
+                $("#cfg-save").prop("disabled", false);
+                $("#cfg-save-msg").css("color", "#c62828").text("Falha de comunicação.");
+            });
+      }
 
       function loadConfig() {
           fetch('/ollama/config')
             .then(function(r) { return r.json(); })
-            .then(function(cfg) {
-                var $bar = $("#gov-bar").empty();
-                $("<span></span>").addClass("gov-pill").text(
-                    "LGPD conteúdo: " + (cfg.captureContent ? "visível" : "oculto")
-                ).appendTo($bar);
-                $("<span></span>").addClass("gov-pill").text(
-                    "Guardrails: " + (cfg.guardrailsEnabled ? "ativos" : "desligados")
-                ).appendTo($bar);
-                $("<span></span>").addClass("gov-pill").text(
-                    "Prompt: " + (cfg.promptVersion || "v1")
-                ).appendTo($bar);
-                $("<span></span>").addClass("gov-pill").text(
-                    "Feedback: " + (cfg.feedbackEnabled ? "ativo" : "desligado")
-                ).appendTo($bar);
-            })
+            .then(renderGovBar)
             .catch(function() {});
       }
 
@@ -385,39 +592,116 @@
           scrollToBottom();
       }
 
-      var connect = function() {
-          if (!connected) {
-              var name = ($("#name").val() || "").trim();
-              if (!name) {
-                  $("#name").focus();
-                  return;
-              }
-              socket = new WebSocket("ws://" + location.host + "/chat/" + encodeURIComponent(name));
-              socket.onopen = function() {
-                  connected = true;
-                  if (!warmingUp) $("#send").attr("disabled", false);
-                  $("#connect").attr("disabled", true);
-                  $("#name").attr("disabled", true);
-                  $("#status").text("CONECTADO");
-                  $("#iconestatus").text("cloud_done");
-                  $("#msg").focus();
-              };
-              socket.onmessage = function(m) {
-                  handleWsEvent(m.data);
-              };
-              socket.onclose = function() {
-                  connected = false;
-                  $("#send").attr("disabled", true);
-                  $("#connect").attr("disabled", false);
-                  $("#name").attr("disabled", false);
-                  $("#status").text("Desconectado");
-                  $("#iconestatus").text("filter_drama");
-              };
+      function setConnUi(state, text) {
+          var $badge = $("#conn-status");
+          $badge.removeClass("grey green orange red");
+          if (state === "connected") {
+              $badge.addClass("green").text(text || "Conectado");
+              $("#status").text("CONECTADO");
+              $("#iconestatus").text("cloud_done");
+          } else if (state === "connecting") {
+              $badge.addClass("orange").text(text || "Conectando...");
+              $("#status").text("CONECTANDO...");
+              $("#iconestatus").text("cloud_queue");
+          } else if (state === "error") {
+              $badge.addClass("red").text(text || "Erro na conexão");
+              $("#status").text("ERRO");
+              $("#iconestatus").text("cloud_off");
+          } else {
+              $badge.addClass("grey").text(text || "Desconectado");
+              $("#status").text("Não conectado");
+              $("#iconestatus").text("filter_drama");
           }
+      }
+
+      function updateSendButton() {
+          var $send = $("#send");
+          if (!connected) {
+              $send.prop("disabled", true).html('Enviar<i class="material-icons right">send</i>');
+          } else if (warmingUp) {
+              $send.prop("disabled", true).html('Aquecendo...<i class="material-icons right">hourglass_empty</i>');
+          } else {
+              $send.prop("disabled", false).html('Enviar<i class="material-icons right">send</i>');
+          }
+      }
+
+      function appendSystemMsg(text, isError) {
+          $("<div></div>")
+              .addClass(isError ? "msg-system red-text" : "msg-system")
+              .text(text)
+              .appendTo("#chat");
+          scrollToBottom();
+      }
+
+      var connect = function() {
+          if (connected || connecting) {
+              return;
+          }
+          var name = ($("#name").val() || "").trim();
+          if (!name) {
+              appendSystemMsg("Digite seu nome antes de conectar.", true);
+              $("#name").focus();
+              return;
+          }
+
+          connecting = true;
+          $("#connect").prop("disabled", true);
+          $("#name").prop("disabled", true);
+          setConnUi("connecting", "Conectando...");
+
+          var wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+          var wsUrl = wsProto + "//" + location.host + "/chat/" + encodeURIComponent(name);
+
+          try {
+              socket = new WebSocket(wsUrl);
+          } catch (e) {
+              connecting = false;
+              $("#connect").prop("disabled", false);
+              $("#name").prop("disabled", false);
+              setConnUi("error", "Erro WS");
+              appendSystemMsg("Falha ao abrir WebSocket (" + wsUrl + "): " + e.message, true);
+              return;
+          }
+
+          socket.onopen = function() {
+              connecting = false;
+              connected = true;
+              $("#connect").prop("disabled", true);
+              $("#name").prop("disabled", true);
+              setConnUi("connected", "Conectado");
+              updateSendButton();
+              $("#msg").focus();
+          };
+          socket.onmessage = function(m) {
+              handleWsEvent(m.data);
+          };
+          socket.onerror = function() {
+              connecting = false;
+              if (!connected) {
+                  $("#connect").prop("disabled", false);
+                  $("#name").prop("disabled", false);
+                  setConnUi("error", "Erro na conexão");
+                  appendSystemMsg("Não foi possível conectar ao WebSocket em " + wsUrl + ".", true);
+              }
+          };
+          socket.onclose = function(ev) {
+              var wasConnected = connected;
+              connecting = false;
+              connected = false;
+              $("#connect").prop("disabled", false);
+              $("#name").prop("disabled", false);
+              updateSendButton();
+              if (wasConnected) {
+                  setConnUi("disconnected", "Desconectado");
+              } else if (ev && ev.code && ev.code !== 1000) {
+                  setConnUi("error", "Falha (" + ev.code + ")");
+                  appendSystemMsg("Conexão encerrada antes de abrir (código " + ev.code + ").", true);
+              }
+          };
       };
 
       var sendMessage = function() {
-          if (connected && !warmingUp) {
+          if (connected && !warmingUp && socket && socket.readyState === WebSocket.OPEN) {
               var value = $("#msg").val();
               if (!value || !value.trim()) return;
               var model = $("#model").val() || "gemma2:2b";
@@ -482,17 +766,31 @@
 
       var warmupModel = function(model) {
           if (!model) return;
+          if (warmupAbort) {
+              try { warmupAbort.abort(); } catch (e) {}
+          }
           warmingUp = true;
-          $("#send").attr("disabled", true);
+          updateSendButton();
           $("#warmup-status").text("Aquecendo " + model + " (carregando em RAM)...");
 
-          fetch('/ollama/warmup', {
+          var opts = {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ model: model })
-          })
+          };
+          var timer = null;
+          if (typeof AbortController !== "undefined") {
+              warmupAbort = new AbortController();
+              opts.signal = warmupAbort.signal;
+              timer = setTimeout(function() {
+                  try { warmupAbort.abort(); } catch (e) {}
+              }, 45000);
+          }
+
+          fetch('/ollama/warmup', opts)
             .then(function(r) { return r.json().then(function(d) { return { ok: r.ok, data: d }; }); })
             .then(function(res) {
+                if (timer) clearTimeout(timer);
                 warmingUp = false;
                 if (res.ok && res.data && res.data.status === 'warm') {
                     warmedModel = model;
@@ -501,12 +799,17 @@
                 } else {
                     $("#warmup-status").text("Falha ao aquecer " + model);
                 }
-                if (connected) $("#send").attr("disabled", false);
+                updateSendButton();
             })
-            .catch(function() {
+            .catch(function(err) {
+                if (timer) clearTimeout(timer);
                 warmingUp = false;
-                $("#warmup-status").text("Erro ao aquecer " + model);
-                if (connected) $("#send").attr("disabled", false);
+                if (err && err.name === "AbortError") {
+                    $("#warmup-status").text("Aquecimento demorou — pode enviar mesmo assim.");
+                } else {
+                    $("#warmup-status").text("Erro ao aquecer " + model);
+                }
+                updateSendButton();
             });
       };
     </script>

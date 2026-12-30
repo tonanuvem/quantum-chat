@@ -18,7 +18,9 @@ import io.opentelemetry.context.Scope;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
@@ -39,17 +41,96 @@ public class OllamaResource {
     @Inject
     Tracer tracer;
 
+    @Inject
+    GovernanceConfig governanceConfig;
+
     @GET
     @Path("/config")
     @Produces(MediaType.APPLICATION_JSON)
     public Map<String, Object> getConfig() {
-        Map<String, Object> cfg = new LinkedHashMap<>();
-        cfg.put("defaultModel", StartWebSocket.DEFAULT_MODEL);
-        cfg.put("captureContent", StartWebSocket.CAPTURE_CONTENT);
-        cfg.put("promptVersion", StartWebSocket.PROMPT_VERSION);
-        cfg.put("guardrailsEnabled", StartWebSocket.GUARDRAILS_ENABLED);
-        cfg.put("feedbackEnabled", StartWebSocket.FEEDBACK_ENABLED);
-        return cfg;
+        return governanceConfig.snapshot().toMap(StartWebSocket.DEFAULT_MODEL);
+    }
+
+    /**
+     * Atualiza toggles de governanca em runtime (modal do frontend) com trilha
+     * de auditoria completa via span OTel llm.config_change + log estruturado.
+     */
+    @PUT
+    @Path("/config")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response updateConfig(
+            @HeaderParam("X-Config-Api-Key") String apiKey,
+            Map<String, Object> body) {
+        if (!governanceConfig.isAuthorized(apiKey)) {
+            return Response.status(Response.Status.UNAUTHORIZED)
+                    .entity(Map.of("error", "Chave X-Config-Api-Key invalida ou ausente"))
+                    .build();
+        }
+        if (body == null) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "Corpo JSON obrigatorio"))
+                    .build();
+        }
+
+        GovernanceConfig.Snapshot before = governanceConfig.snapshot();
+        String changedBy = strOrDefault(body.get("changedBy"), "frontend");
+        String reason = strOrDefault(body.get("reason"), "ajuste pelo modal");
+        boolean reset = Boolean.TRUE.equals(body.get("resetToDefaults"));
+
+        GovernanceConfig.Snapshot after;
+        if (reset) {
+            after = governanceConfig.resetToDefaults(changedBy, reason);
+        } else {
+            Boolean capture = body.get("captureContent") instanceof Boolean b ? b : null;
+            Boolean guardrails = body.get("guardrailsEnabled") instanceof Boolean b ? b : null;
+            Boolean feedback = body.get("feedbackEnabled") instanceof Boolean b ? b : null;
+            String promptVersion = body.get("promptVersion") instanceof String s ? s : null;
+            after = governanceConfig.update(capture, guardrails, feedback, promptVersion, changedBy, reason);
+        }
+
+        boolean riskIncreased = (!after.guardrailsEnabled()) || after.captureContent();
+        String diff = String.format(
+                "capture:%s->%s,guardrails:%s->%s,feedback:%s->%s,prompt:%s->%s",
+                before.captureContent(), after.captureContent(),
+                before.guardrailsEnabled(), after.guardrailsEnabled(),
+                before.feedbackEnabled(), after.feedbackEnabled(),
+                before.promptVersion(), after.promptVersion());
+        String status = (!after.guardrailsEnabled()) ? "risk" : "ok";
+
+        Span span = tracer.spanBuilder("llm.config_change")
+                .setSpanKind(SpanKind.INTERNAL)
+                .setAttribute("gen_ai.system", "ollama")
+                .setAttribute("gen_ai.prompt.version", after.promptVersion())
+                .setAttribute("governance.capture_content", after.captureContent())
+                .setAttribute("governance.guardrails_enabled", after.guardrailsEnabled())
+                .setAttribute("governance.feedback_enabled", after.feedbackEnabled())
+                .setAttribute("governance.source", after.source())
+                .setAttribute("governance.changed_by", after.lastChangedBy())
+                .setAttribute("governance.reason", after.lastReason())
+                .setAttribute("governance.diff", diff)
+                .setAttribute("governance.risk_increased", riskIncreased)
+                .startSpan();
+
+        try (Scope ignored = span.makeCurrent()) {
+            String safeReason = after.lastReason().replace("\"", "'").replace(" ", "_");
+            String safeBy = after.lastChangedBy().replace("\"", "'").replace(" ", "_");
+            String logMsg = String.format(
+                    "event=llm_config_change model=all status=%s prompt_version=%s guardrail_action=%s guardrail_reason=%s changed_by=%s config_diff=%s reason=%s capture_content=%s guardrails_enabled=%s feedback_enabled=%s",
+                    status, after.promptVersion(),
+                    after.guardrailsEnabled() ? "enabled" : "disabled",
+                    safeReason, safeBy, diff, safeReason,
+                    after.captureContent(), after.guardrailsEnabled(), after.feedbackEnabled());
+            if (!after.guardrailsEnabled()) {
+                LOG.warn(logMsg);
+            } else {
+                LOG.info(logMsg);
+            }
+        } finally {
+            span.end();
+        }
+
+        return Response.ok(after.toMap(StartWebSocket.DEFAULT_MODEL)).build();
     }
 
     /**
@@ -61,9 +142,10 @@ public class OllamaResource {
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     public Response submitFeedback(Map<String, Object> body) {
-        if (!StartWebSocket.FEEDBACK_ENABLED) {
+        GovernanceConfig.Snapshot cfg = governanceConfig.snapshot();
+        if (!cfg.feedbackEnabled()) {
             return Response.status(Response.Status.FORBIDDEN)
-                    .entity(Map.of("status", "disabled", "message", "Feedback desabilitado via LLM_FEEDBACK_ENABLED=false"))
+                    .entity(Map.of("status", "disabled", "message", "Feedback desabilitado na governanca atual"))
                     .build();
         }
         if (body == null) {
@@ -84,7 +166,7 @@ public class OllamaResource {
 
         String model = strOrDefault(body.get("model"), StartWebSocket.DEFAULT_MODEL);
         String traceId = strOrDefault(body.get("traceId"), "unknown");
-        String promptVersion = strOrDefault(body.get("promptVersion"), StartWebSocket.PROMPT_VERSION);
+        String promptVersion = strOrDefault(body.get("promptVersion"), cfg.promptVersion());
         String responseLength = strOrDefault(body.get("responseLength"), "curta");
         String user = strOrDefault(body.get("user"), "anonimo");
         String comment = strOrDefault(body.get("comment"), "");

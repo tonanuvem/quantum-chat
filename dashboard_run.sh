@@ -424,6 +424,23 @@ tab_gov = {
             y_fields=[fld('Total', 'total', 'llm_feedback_score')],
             breakdown_fields=[fld('Avaliacao', 'avaliacao', 'llm_feedback_score')],
             unit='default', decimals=0.0, stream_type='logs'
+        ),
+        sql_panel(
+            'gov_tbl_changes', 8, 'table',
+            'Auditoria de Mudancas (Modal de Governanca & Deploy)',
+            'Rastreia alteracoes de toggles (LGPD, Guardrails, Feedback e versao de prompt) feitas em runtime.',
+            \"SELECT _timestamp, llm_changed_by AS autor, llm_prompt_version AS prompt, llm_guardrails_enabled AS guardrails, llm_capture_content AS lgpd_conteudo, llm_config_diff AS diff, llm_guardrail_reason AS motivo FROM llm_observability WHERE llm_event = 'llm_config_change' ORDER BY _timestamp DESC LIMIT 20\",
+            'llm_observability', 0, 36, 48, 8,
+            x_fields=[
+                fld('Autor', 'autor', 'llm_changed_by'),
+                fld('Prompt', 'prompt', 'llm_prompt_version'),
+                fld('Guardrails', 'guardrails', 'llm_guardrails_enabled'),
+                fld('LGPD', 'lgpd_conteudo', 'llm_capture_content'),
+                fld('Diff', 'diff', 'llm_config_diff'),
+                fld('Motivo', 'motivo', 'llm_guardrail_reason')
+            ],
+            y_fields=[],
+            unit='default', decimals=0.0, stream_type='logs', dynamic_cols=True
         )
     ]
 }

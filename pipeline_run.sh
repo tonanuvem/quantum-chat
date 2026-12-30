@@ -391,6 +391,10 @@ if exists(.service_name) && string!(.service_name) == "quantum-chat" && exists(.
             .llm_guardrail_reason = string(kv.guardrail_reason) ?? "none"
             .llm_feedback_score = to_int(kv.score) ?? 0
             .llm_target_trace_id = string(kv.target_trace_id) ?? ""
+            .llm_changed_by = string(kv.changed_by) ?? ""
+            .llm_config_diff = string(kv.config_diff) ?? ""
+            .llm_capture_content = string(kv.capture_content) ?? ""
+            .llm_guardrails_enabled = string(kv.guardrails_enabled) ?? ""
             .llm_ttft_ms = to_float(kv.ttft_ms) ?? 0.0
             .llm_total_ms = to_float(kv.total_ms) ?? 0.0
             .llm_load_ms = to_float(kv.load_ms) ?? 0.0

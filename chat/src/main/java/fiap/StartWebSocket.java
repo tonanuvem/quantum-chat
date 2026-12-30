@@ -1,5 +1,7 @@
 package fiap;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -33,21 +35,39 @@ public class StartWebSocket {
     //@Inject
     //GreetingResource apichat;
 
+    private String decodeUsername(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "anonimo";
+        }
+        try {
+            return URLDecoder.decode(raw, StandardCharsets.UTF_8).trim();
+        } catch (Exception e) {
+            return raw;
+        }
+    }
+
     @OnOpen
-    public void onOpen(Session session, @PathParam("username") String username) {
-        sessions.put(username, session);
+    public void onOpen(Session session, @PathParam("username") String rawUsername) {
+        String username = decodeUsername(rawUsername);
+        sessions.put(session.getId(), session);
+        LOG.infof("WebSocket conectado: user=%s session=%s", username, session.getId());
         broadcast("Usuário \'" + username + "\' entrou" + "\n");
     }
 
     @OnClose
-    public void onClose(Session session, @PathParam("username") String username) {
-        sessions.remove(username);
+    public void onClose(Session session, @PathParam("username") String rawUsername) {
+        String username = decodeUsername(rawUsername);
+        sessions.remove(session.getId());
+        LOG.infof("WebSocket desconectado: user=%s session=%s", username, session.getId());
         broadcast("Usuário :" + username + ": saiu" + "\n");
     }
 
     @OnError
-    public void onError(Session session, @PathParam("username") String username, Throwable throwable) {
-        sessions.remove(username);
+    public void onError(Session session, @PathParam("username") String rawUsername, Throwable throwable) {
+        String username = decodeUsername(rawUsername);
+        if (session != null) {
+            sessions.remove(session.getId());
+        }
         String msg = "Usuário :" + username + ": saiu com erro: " + throwable;
 
         // Registra o erro como span OTel (span_status = 'ERROR') para aparecer no dashboard de Traces
@@ -67,7 +87,8 @@ public class StartWebSocket {
     }
 
     @OnMessage
-    public void onMessage(String message, @PathParam("username") String username) {
+    public void onMessage(String message, @PathParam("username") String rawUsername) {
+        String username = decodeUsername(rawUsername);
         broadcast(">> " + username + ": " + message + "\n");
         GreetingResource.msgs.add(message);
     }

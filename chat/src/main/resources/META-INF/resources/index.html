@@ -2,19 +2,48 @@
 <html>
   <head>
     <meta http-equiv="content-type" content="text/html; charset=UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>FIAP Quarkus Chat!</title>
     <!--Import Google Icon Font-->
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
     <!-- Compiled and minified CSS -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/css/materialize.min.css">
-    <!-- Compiled and minified JavaScript -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/js/materialize.min.js"></script>
     <style>
         #chat {
           resize: none;
           overflow: auto;
           min-height: 300px;
           max-height: 300px;
+      }
+      .conn-badge {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 10px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: #fff;
+        background: #78909c;
+        margin-left: 8px;
+      }
+      .conn-badge.connecting { background: #fb8c00; }
+      .conn-badge.connected { background: #2e7d32; }
+      .conn-badge.error { background: #c62828; }
+      @media (max-width: 600px) {
+        nav .brand-logo {
+          font-size: 1.05rem;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          max-width: 92%;
+        }
+        #chat {
+          min-height: 240px;
+          max-height: 55vh;
+        }
+        #connect, #send {
+          width: 100%;
+          margin-top: 6px;
+        }
       }
     </style>
     <!-- OpenObserve Browser RUM (clientToken carregado dinamicamente de /rum-config.json) -->
@@ -66,7 +95,8 @@
       <div class="row"> <input id="name" class="col-md-4" placeholder="defina seu nome"
           type="text">
         <button id="connect" class="col-md-1 btn btn-primary" type="button">
-          Conectar<i class="material-icons right">cloud</i> </button> <br>
+          Conectar<i class="material-icons right">cloud</i> </button>
+        <span id="conn-status" class="conn-badge">Não conectado</span> <br>
         <br>
       </div>
       <div class="row"> <textarea class="col-md-8" id="chat">            </textarea>
@@ -77,24 +107,39 @@
           Enviar<i class="material-icons right">send</i> </button> </div>
     </div>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/js/materialize.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/3.3.7/js/bootstrap.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/patternfly/3.24.0/js/patternfly.min.js"></script>
     <script type="text/javascript">
       var connected = false;
-      var socket;
+      var connecting = false;
+      var socket = null;
+
+      function setConnUi(state, text) {
+          var $b = $("#conn-status");
+          $b.removeClass("connecting connected error");
+          if (state === "connecting") $b.addClass("connecting");
+          else if (state === "connected") $b.addClass("connected");
+          else if (state === "error") $b.addClass("error");
+          $b.text(text);
+          $("#status").text(text);
+          $("#iconestatus").text(state === "connected" ? "cloud_done" : "filter_drama");
+      }
 
       $( document ).ready(function() {
           $("#connect").click(connect);
           $("#send").click(sendMessage);
 
-          $("#name").keypress(function(event){
+          $("#name").keydown(function(event){
               if(event.keyCode == 13 || event.which == 13) {
+                  event.preventDefault();
                   connect();
               }
           });
 
-          $("#msg").keypress(function(event) {
+          $("#msg").keydown(function(event) {
               if(event.keyCode == 13 || event.which == 13) {
+                  event.preventDefault();
                   sendMessage();
               }
           });
@@ -107,31 +152,77 @@
       });
 
       var connect = function() {
-          if (! connected) {
-              var name = $("#name").val();
-              console.log("Val: " + name);
-              socket = new WebSocket("ws://" + location.host + "/chat/" + name);
-              socket.onopen = function() {
-                  connected = true;
-                  console.log("Connected to the web socket");
-                  $("#send").attr("disabled", false);
-                  $("#connect").attr("disabled", true);
-                  $("#name").attr("disabled", true);
-                  $("#status").text("CONECTADO");
-                  $("#iconestatus").text("cloud_done");
-                  $("#msg").focus();
-              };
-              socket.onmessage =function(m) {
-                  console.log("Got message: " + m.data);
-                  $("#chat").append(m.data);
-                  $("#mensagens").text( parseInt($("#mensagens").text()) + 1 );
-                  scrollToBottom();
-              };
+          if (connected || connecting) return;
+          var name = ($("#name").val() || "").trim();
+          if (!name) {
+              $("#name").focus();
+              return;
           }
+          connecting = true;
+          $("#connect").prop("disabled", true);
+          $("#name").prop("disabled", true);
+          setConnUi("connecting", "Conectando...");
+
+          var wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+          var wsUrl = wsProto + "//" + location.host + "/chat/" + encodeURIComponent(name);
+
+          try {
+              socket = new WebSocket(wsUrl);
+          } catch (e) {
+              connecting = false;
+              $("#connect").prop("disabled", false);
+              $("#name").prop("disabled", false);
+              setConnUi("error", "Erro WS");
+              $("#chat").append("Falha ao abrir WebSocket (" + wsUrl + "): " + e.message + "\n");
+              scrollToBottom();
+              return;
+          }
+
+          socket.onopen = function() {
+              connecting = false;
+              connected = true;
+              console.log("Connected to the web socket");
+              $("#send").prop("disabled", false);
+              $("#connect").prop("disabled", true);
+              $("#name").prop("disabled", true);
+              setConnUi("connected", "Conectado");
+              $("#msg").focus();
+          };
+          socket.onmessage = function(m) {
+              console.log("Got message: " + m.data);
+              $("#chat").append(m.data);
+              $("#mensagens").text( parseInt($("#mensagens").text(), 10) + 1 );
+              scrollToBottom();
+          };
+          socket.onerror = function() {
+              connecting = false;
+              if (!connected) {
+                  $("#connect").prop("disabled", false);
+                  $("#name").prop("disabled", false);
+                  setConnUi("error", "Erro na conexão");
+                  $("#chat").append("Não foi possível conectar ao WebSocket em " + wsUrl + ".\n");
+                  scrollToBottom();
+              }
+          };
+          socket.onclose = function(ev) {
+              var wasConnected = connected;
+              connecting = false;
+              connected = false;
+              $("#send").prop("disabled", true);
+              $("#connect").prop("disabled", false);
+              $("#name").prop("disabled", false);
+              if (wasConnected) {
+                  setConnUi("disconnected", "Desconectado");
+              } else if (ev && ev.code && ev.code !== 1000) {
+                  setConnUi("error", "Falha (" + ev.code + ")");
+                  $("#chat").append("Conexão encerrada antes de abrir (código " + ev.code + ").\n");
+                  scrollToBottom();
+              }
+          };
       };
 
       var sendMessage = function() {
-          if (connected) {
+          if (connected && socket && socket.readyState === WebSocket.OPEN) {
               var value = $("#msg").val();
               console.log("Sending " + value);
               socket.send(value);

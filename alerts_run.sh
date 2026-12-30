@@ -115,7 +115,7 @@ upsert_alert() {
 
     local existing_id
     existing_id="$(o2_api GET "/api/v2/${OPENOBSERVE_ORG}/alerts" \
-        | python3 -c "import sys,json; items=json.load(sys.stdin).get('list',[]); print(next((a.get('id','') for a in items if a.get('name')==sys.argv[1]), ''))" "$name")"
+        | python3 -c "import sys,json; items=json.load(sys.stdin).get('list',[]); print(next(((a.get('alert_id') or a.get('id','')) for a in items if a.get('name')==sys.argv[1]), ''))" "$name")"
 
     local payload
     payload="$(python3 -c "
@@ -159,7 +159,7 @@ print(json.dumps({
     else
         local created_id
         created_id="$(o2_api POST "/api/v2/${OPENOBSERVE_ORG}/alerts" -d "$payload" \
-            | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('id',''))")"
+            | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('alert_id') or d.get('id',''))")"
         ok "Alerta criado: ${name} [id=${created_id:-ok}]"
     fi
 }
@@ -227,23 +227,37 @@ for d in items:
 "
     echo
     o2_api GET "/api/v2/${OPENOBSERVE_ORG}/alerts" | python3 -c "
-import sys, json
+import sys, json, urllib.request, base64
+base, org, user, pwd = sys.argv[1:5]
+auth = base64.b64encode(f'{user}:{pwd}'.encode()).decode()
 items = json.load(sys.stdin).get('list', [])
 print(f'Alertas ({len(items)}):')
 for a in items:
-    print(f\"  - {a.get('name')} | enabled={a.get('enabled')} | stream={a.get('stream_name')} | dests={a.get('destinations')}\")
-"
+    aid = a.get('alert_id') or a.get('id', '')
+    dests = a.get('destinations')
+    if dests is None and aid:
+        try:
+            req = urllib.request.Request(f'{base}/api/v2/{org}/alerts/{aid}', headers={'Authorization': f'Basic {auth}'})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                dests = json.loads(r.read().decode()).get('destinations')
+        except Exception:
+            dests = None
+    outcome = a.get('last_outcome') or 'n/a'
+    print(f\"  - {a.get('name')} | id={aid} | enabled={a.get('enabled')} | stream={a.get('stream_name')} | dests={dests} | outcome={outcome}\")
+" "$OPENOBSERVE_URL" "$OPENOBSERVE_ORG" "$OPENOBSERVE_EMAIL" "$OPENOBSERVE_PASSWORD"
     echo "=========================================="
 }
 
 clean_all() {
-    local name aid
+    local name aids aid
     for name in "${ALERT_NAMES[@]}"; do
-        aid="$(o2_api GET "/api/v2/${OPENOBSERVE_ORG}/alerts" \
-            | python3 -c "import sys,json; items=json.load(sys.stdin).get('list',[]); print(next((a.get('id','') for a in items if a.get('name')==sys.argv[1]), ''))" "$name")"
-        if [[ -n "$aid" ]]; then
-            o2_api DELETE "/api/v2/${OPENOBSERVE_ORG}/alerts/${aid}" >/dev/null || true
-            ok "Alerta removido: ${name} (${aid})"
+        aids="$(o2_api GET "/api/v2/${OPENOBSERVE_ORG}/alerts" \
+            | python3 -c "import sys,json; items=json.load(sys.stdin).get('list',[]); print(' '.join((a.get('alert_id') or a.get('id','')) for a in items if a.get('name')==sys.argv[1]))" "$name")"
+        if [[ -n "$aids" ]]; then
+            for aid in $aids; do
+                o2_api DELETE "/api/v2/${OPENOBSERVE_ORG}/alerts/${aid}" >/dev/null || true
+                ok "Alerta removido: ${name} (${aid})"
+            done
         else
             info "Alerta '${name}' nao encontrado."
         fi

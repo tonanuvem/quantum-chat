@@ -1,6 +1,8 @@
 package fiap;
 
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -91,23 +93,42 @@ public class StartWebSocket {
         }
     }
 
+    private String decodeUsername(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "anonimo";
+        }
+        try {
+            return URLDecoder.decode(raw, StandardCharsets.UTF_8).trim();
+        } catch (Exception e) {
+            return raw;
+        }
+    }
+
     @OnOpen
-    public void onOpen(Session session, @PathParam("username") String username) {
-        sessions.put(username, session);
-        conversations.put(username, username + "-" + session.getId());
+    public void onOpen(Session session, @PathParam("username") String rawUsername) {
+        String username = decodeUsername(rawUsername);
+        sessions.put(session.getId(), session);
+        conversations.put(session.getId(), username + "-" + session.getId());
+        LOG.infof("WebSocket conectado: user=%s session=%s", username, session.getId());
         broadcastJson(Map.of("type", "system", "text", "Usuário '" + username + "' entrou"));
     }
 
     @OnClose
-    public void onClose(Session session, @PathParam("username") String username) {
-        sessions.remove(username);
-        conversations.remove(username);
+    public void onClose(Session session, @PathParam("username") String rawUsername) {
+        String username = decodeUsername(rawUsername);
+        sessions.remove(session.getId());
+        conversations.remove(session.getId());
+        LOG.infof("WebSocket desconectado: user=%s session=%s", username, session.getId());
         broadcastJson(Map.of("type", "system", "text", "Usuário '" + username + "' saiu"));
     }
 
     @OnError
-    public void onError(Session session, @PathParam("username") String username, Throwable throwable) {
-        sessions.remove(username);
+    public void onError(Session session, @PathParam("username") String rawUsername, Throwable throwable) {
+        String username = decodeUsername(rawUsername);
+        if (session != null) {
+            sessions.remove(session.getId());
+            conversations.remove(session.getId());
+        }
         String msg = "Usuário :" + username + ": saiu com erro: " + throwable;
 
         // Registra o erro como span OTel (span_status = 'ERROR') para aparecer no dashboard de Traces
@@ -127,7 +148,8 @@ public class StartWebSocket {
     }
 
     @OnMessage
-    public void onMessage(String rawMessage, @PathParam("username") String username) {
+    public void onMessage(Session session, String rawMessage, @PathParam("username") String rawUsername) {
+        String username = decodeUsername(rawUsername);
         String prompt = rawMessage;
         String model = DEFAULT_MODEL;
         String responseLength = "curta";
@@ -176,7 +198,8 @@ public class StartWebSocket {
                 "model", model,
                 "responseLength", responseLength));
 
-        chamarOllamaStreaming(msgId, username, conversations.getOrDefault(username, username), prompt, model, responseLength);
+        String convId = conversations.getOrDefault(session.getId(), username + "-" + session.getId());
+        chamarOllamaStreaming(msgId, username, convId, prompt, model, responseLength);
     }
 
     public void broadcast(String message) {
